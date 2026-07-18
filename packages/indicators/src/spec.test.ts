@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { atr, avgVolume, ema, rsi, sma, vwap } from "./index.js";
+import { atr, avgVolume, ema, rsi, sma, superTrend, vwap } from "./index.js";
 import { indicatorKey, type IndicatorSpec } from "./spec.js";
 
 describe("indicatorKey (plan/18 §2)", () => {
@@ -11,6 +11,14 @@ describe("indicatorKey (plan/18 §2)", () => {
       [{ kind: "vwap" }, vwap().key],
       [{ kind: "sma", period: 20 }, sma(20).key],
       [{ kind: "avgVolume", period: 20 }, avgVolume(20).key],
+      [
+        { kind: "supertrend", period: 10, multiplier: 3 },
+        superTrend(10, 3).key,
+      ],
+      [
+        { kind: "supertrend", period: 10, multiplier: 2.5 },
+        superTrend(10, 2.5).key,
+      ],
     ];
     for (const [spec, key] of cases) {
       expect(indicatorKey(spec)).toBe(key);

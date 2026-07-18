@@ -5,6 +5,7 @@ import {
   ema,
   rsi,
   sma,
+  superTrend,
   vwap,
   type IndicatorSpec,
 } from "@neelkanth/indicators";
@@ -40,6 +41,13 @@ export function registerIndicatorSpec(
       return;
     case "avgVolume":
       engine.register(symbol, interval, avgVolume(spec.period));
+      return;
+    case "supertrend":
+      engine.register(
+        symbol,
+        interval,
+        superTrend(spec.period, spec.multiplier),
+      );
       return;
   }
 }
