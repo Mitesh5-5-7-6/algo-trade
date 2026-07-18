@@ -31,6 +31,7 @@ import { PaperBroker } from "@neelkanth/broker";
 import {
   computePortfolio,
   EquityCurveTracker,
+  ExitWatcher,
   IndicatorEngine,
   istDateKey,
   OrderManager,
@@ -254,6 +255,17 @@ export async function startEngineRuntime(deps: {
       await orderManager.place(signal, decision);
     }
   };
+
+  // --- Exit watcher (plan/15 §5): SL/target enforcement, one road to orders ---
+  const exitWatcher = new ExitWatcher({
+    persistSignal: (signal) => signals.insert(signal),
+    publish,
+    handoff,
+    nextSignalId: () => `sig_${crypto.randomUUID()}`,
+    session: () => state.session.phase,
+    onError,
+  });
+
   const runner = new StrategyRunner({
     registry: createStrategyRegistry(),
     ports: strategyPorts,
@@ -263,7 +275,15 @@ export async function startEngineRuntime(deps: {
       }
       await indicatorEngine.warmUp(symbol, interval);
     },
-    handoff,
+    // Entries arm their SL/target on the watcher after the risk→order handoff
+    // (dormant until the position is confirmed OPEN).
+    handoff: async (signal) => {
+      await handoff(signal);
+      exitWatcher.armFromSignal(signal);
+    },
+    updateStop: (strategyId, symbol, stopLoss) => {
+      exitWatcher.updateStop(strategyId, symbol, stopLoss);
+    },
     nextSignalId: () => `sig_${crypto.randomUUID()}`,
     onError,
   });
@@ -276,8 +296,14 @@ export async function startEngineRuntime(deps: {
     if (window.length > CANDLE_WINDOW) window.shift();
     candleWindows.set(key, window);
   };
-  await bus.subscribe("MARKET_TICK", (event) => {
+  await bus.subscribe("MARKET_TICK", async (event) => {
     lastPrices.set(event.payload.symbol, event.payload.ltp);
+    // The exit watcher checks every armed stop/target on the tick (plan/15 §5).
+    await exitWatcher.onPrice(
+      event.payload.symbol,
+      event.payload.ltp,
+      event.payload.ts,
+    );
   });
   await bus.subscribe("CANDLE_CLOSED", async (event) => {
     const candle = event.payload;
@@ -292,13 +318,32 @@ export async function startEngineRuntime(deps: {
   await bus.subscribe("ORDER_FILLED", (event) =>
     positionEngine.onOrderFilled(event.payload),
   );
-  await bus.subscribe("POSITION_UPDATED", () => pnl.refresh());
+  await bus.subscribe("POSITION_UPDATED", (event) => {
+    exitWatcher.onPositionUpdated(event.payload);
+    return pnl.refresh();
+  });
 
   // --- Boot sequence (plan/05 §3, plan/22 §4) ---
   // Hydrate open positions, reconcile stuck orders, then enable strategies
   // (which registers + warms their indicators). The kill flag was honored by
   // the composition root before this point.
   positionEngine.hydrate(await positions.findOpen());
+  // The watcher survives restarts too: positions re-attach, and each one's
+  // stop/target re-arms from its persisted entry signal — a restart must never
+  // silently drop a live stop (plan/15 §5, plan/02 §10). Dynamic stops then
+  // keep updating from the strategy's next analyze().
+  exitWatcher.hydrate(positionEngine.getOpenPositions());
+  for (const position of positionEngine.getOpenPositions()) {
+    const entrySide = position.side === "LONG" ? "BUY" : "SELL";
+    const recent = await signals.findRecentByStrategy(position.strategyId, 50);
+    const entry = recent.find(
+      (s) =>
+        s.symbol === position.symbol &&
+        s.side === entrySide &&
+        (s.stopLoss !== undefined || s.target !== undefined),
+    );
+    if (entry !== undefined) exitWatcher.armFromSignal(entry);
+  }
   for (const order of await orders.findByStatus(["PLACED", "PENDING"])) {
     await orderManager.reconcile(order);
   }

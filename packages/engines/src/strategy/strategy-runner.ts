@@ -32,6 +32,12 @@ export interface StrategyRunnerDeps {
   provisionIndicators: IndicatorProvisioner;
   /** The synchronous risk→order path (plan/14 §2). */
   handoff: RiskHandoff;
+  /**
+   * Dynamic-stop sink (plan/15 §5): a HOLD verdict carrying `stopLoss` while a
+   * position is open updates that position's trailing stop on the exit
+   * watcher — how SuperTrend ratchets its stop each bar (plan/16 §7).
+   */
+  updateStop?: (strategyId: string, symbol: string, stopLoss: number) => void;
   /** Fresh signal id per decision. */
   nextSignalId: () => string;
   /** Below this, a non-HOLD signal is recorded but not forwarded (plan/15 §6). */
@@ -225,8 +231,18 @@ export class StrategyRunner {
 
     // HOLD documents that the strategy looked and chose inaction (plan/15 §4);
     // it never proceeds to risk. Below-threshold signals are recorded but not
-    // forwarded (plan/15 §6).
-    if (verdict.side === "HOLD") return;
+    // forwarded (plan/15 §6). A HOLD may still carry a trailing-stop update
+    // for an open position (plan/15 §5) — that goes to the exit watcher.
+    if (verdict.side === "HOLD") {
+      if (verdict.stopLoss !== undefined && context.position !== null) {
+        this.deps.updateStop?.(
+          instance.strategyId,
+          instance.symbol,
+          verdict.stopLoss,
+        );
+      }
+      return;
+    }
     if (verdict.confidence < this.minConfidence) return;
 
     await this.deps.handoff(signal); // synchronous risk→order (plan/14 §2)
