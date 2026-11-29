@@ -917,6 +917,7 @@ export async function startEngineRuntime(deps: {
     await tradeCards.setOdds(card.signalId, odds);
     await publish("TRADE_CARD", { ...card, odds, mode: deps.mode });
   }
+
   const runner = new StrategyRunner({
     registry: createStrategyRegistry(),
     ports: strategyPorts,
@@ -925,6 +926,20 @@ export async function startEngineRuntime(deps: {
       await indicatorEngine.warmUp(symbol, interval);
     },
     handoff,
+    // A strategy's own trailing stop (e.g. SuperTrend's ratcheting line,
+    // plan/16 §7): written straight onto the live position so the Exit
+    // Engine's next candle-close check reads the updated level — the same
+    // path its own `trail()` uses, just triggered by the strategy instead.
+    updateStop: (strategyId, symbol, stopLoss) => {
+      const position = positionEngine.getPosition(strategyId, symbol);
+      if (position === null) return;
+      positionEngine.setStopLoss(position.positionId, stopLoss);
+      void positions
+        .setStopLoss(position.positionId, stopLoss)
+        .catch((error: unknown) => {
+          onError(error, { where: "updateStop", strategyId, symbol });
+        });
+    },
     nextSignalId: () => `sig_${crypto.randomUUID()}`,
     candleWindow: CANDLE_WINDOW,
     // Live: a strategy waiting on its indicators says so (2026-11-18).

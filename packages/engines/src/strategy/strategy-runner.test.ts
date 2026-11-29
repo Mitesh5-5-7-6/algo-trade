@@ -154,12 +154,21 @@ function harness(
       strikeOffset: 0,
     }),
   });
+  registry.register(
+    def("TRAILER", () => ({
+      side: "HOLD",
+      confidence: 0,
+      stopLoss: 105, // a trailing-stop update riding on a HOLD (plan/15 §5)
+      reason: "trend intact — trailing",
+    })),
+  );
 
   const signals: Signal[] = [];
   const events: { name: EventName; payload: unknown }[] = [];
   const handoffs: Signal[] = [];
   const errors: { error: unknown; context: Record<string, unknown> }[] = [];
   const provisioned: { symbol: string; specs: unknown }[] = [];
+  const stopUpdates: [string, string, number][] = [];
   let session: SessionContext = {
     phase: "open",
     minutesSinceOpen: 30,
@@ -208,6 +217,9 @@ function harness(
       handoffs.push(signal);
       return Promise.resolve();
     },
+    updateStop: (strategyId, symbol, stopLoss) => {
+      stopUpdates.push([strategyId, symbol, stopLoss]);
+    },
     nextSignalId: () => {
       idSeq += 1;
       return `sig_${String(idSeq)}`;
@@ -228,6 +240,7 @@ function harness(
     provisioned,
     resolved,
     outcomes,
+    stopUpdates,
     setSession: (s: SessionContext) => (session = s),
     setPosition: (p: Position | null) => (position = p),
     setContract: (c: Instrument | null, price: number | null) => {
@@ -842,5 +855,37 @@ describe("exit rules come from the enabled config (§3.4)", () => {
 
     expect(h.runner.exitRulesFor("str_ALWAYS_BUY")).toBeNull();
     expect(h.runner.exitRulesFor("str_ghost")).toBeNull();
+  });
+});
+
+describe("StrategyRunner trailing-stop channel (plan/15 §5)", () => {
+  const openPosition: Position = {
+    positionId: "pos_1",
+    symbol: "NSE:X-EQ",
+    strategyId: "str_TRAILER",
+    side: "LONG",
+    qty: 10,
+    avgEntryPrice: 100,
+    status: "OPEN",
+    realizedPnl: 0,
+    unrealizedPnl: 0,
+    openedAt: 1,
+    mode: "paper",
+  };
+
+  it("routes a HOLD-with-stopLoss to updateStop while a position is open", async () => {
+    const h = harness();
+    await h.runner.enable(config("TRAILER"));
+    h.setPosition(openPosition);
+    await fireBar(h, 110);
+    expect(h.stopUpdates).toEqual([["str_TRAILER", "NSE:X-EQ", 105]]);
+    expect(h.handoffs).toHaveLength(0); // still a HOLD — nothing goes to risk
+  });
+
+  it("ignores the stop when there is no open position", async () => {
+    const h = harness();
+    await h.runner.enable(config("TRAILER"));
+    await fireBar(h, 110);
+    expect(h.stopUpdates).toHaveLength(0);
   });
 });
