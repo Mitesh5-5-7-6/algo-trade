@@ -86,8 +86,9 @@ import { reconcilePaperBook } from "./paper-reconciliation.js";
 import { instrumentLookup } from "./synthetic-index.js";
 import { FEED_SILENCE_MS, feedSilentSeconds } from "./feed-health.js";
 import { catchUpSession } from "./session-catch-up.js";
-import { buildTradeCard, optionUnderlyingOf } from "../signals/trade-card.js";
+import { optionUnderlyingOf } from "../signals/trade-card.js";
 import { oddsForCard, type AskOdds } from "../signals/card-odds.js";
+import { cardWithGreeks } from "../signals/card-greeks.js";
 import type { RuntimeControls } from "../control-plane/controls.js";
 import { INDEX_OF, LessonDesk } from "../learning/lesson-desk.js";
 
@@ -893,13 +894,22 @@ export async function startEngineRuntime(deps: {
               now,
             );
     const config = await strategiesRepo.findById(signal.strategyId);
-    const card = buildTradeCard(signal, {
-      strategyName: config?.name ?? signal.strategyId,
-      contract,
-      premium:
-        contract === null ? null : (lastPrices.get(contract.symbol) ?? null),
-    });
-    if (card === null) return;
+    // The option's Greeks at the buy (PLAN.md 14.29), kept with the card so
+    // the Signals page can show what changed since; the estimates at the
+    // contract's own delta, not an assumed 0.5 (14.30).
+    const made = cardWithGreeks(
+      signal,
+      {
+        strategyName: config?.name ?? signal.strategyId,
+        contract,
+        premium:
+          contract === null ? null : (lastPrices.get(contract.symbol) ?? null),
+      },
+      lastPrices.get(signal.underlyingSymbol ?? signal.symbol) ?? null,
+      now,
+    );
+    if (made === null) return;
+    const { card, delta } = made;
     await tradeCards.insert(card);
     // The Time Machine's odds for the plan, asked of the research service —
     // the order is already placed, so this can only delay the message, by at
@@ -911,6 +921,7 @@ export async function startEngineRuntime(deps: {
         rule:
           config === null ? null : { type: config.type, params: config.params },
         indexSymbols: settings.indexSymbols,
+        ...(delta === undefined ? {} : { delta }),
       },
       deps.askOdds ?? null,
     );

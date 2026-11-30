@@ -677,6 +677,8 @@ export async function bootstrap(
     // that has not set it has no history capability, deliberately.
     historyProvider:
       fyersBroker !== null && fyersBroker.supportsHistory ? fyersBroker : null,
+    // A trade card's live Greeks (PLAN.md 14.29) read the feed's latest prices.
+    readPrice: (symbol) => liveState.prices.get(symbol) ?? null,
   });
 
   // The operator's way to the separate research service (design §6.1 D16).

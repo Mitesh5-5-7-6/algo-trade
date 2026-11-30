@@ -12,11 +12,16 @@ import {
   probeMongo,
   type MongoProbe,
 } from "../test-support/infra.js";
-import type {
-  Position,
-  RiskLimits,
-  SessionContext,
-  StrategyConfig,
+import {
+  optionPrice,
+  startOfDayIST,
+  yearsToExpiry,
+  type CardGreeks,
+  type Position,
+  type RiskLimits,
+  type SessionContext,
+  type StrategyConfig,
+  type TradeCard,
 } from "@neelkanth/core";
 import {
   ensureIndexes,
@@ -25,6 +30,7 @@ import {
   NotificationsRepository,
   SignalsRepository,
   StrategiesRepository,
+  TradeCardsRepository,
   type MongoConnection,
 } from "@neelkanth/db";
 import { createLogger } from "@neelkanth/logger";
@@ -131,6 +137,8 @@ let stepUps: Array<string | undefined>;
  * have no real provider (design D1).
  */
 let historyProvider: HistoryProvider | null = null;
+/** The feed's latest prices, for a card's live Greeks (PLAN.md 14.29). */
+let readPrice: ((symbol: string) => number | null) | undefined;
 
 function makeApp() {
   runtime = fakeRuntime();
@@ -147,6 +155,7 @@ function makeApp() {
     runtime: runtime.controls,
     verifyStepUp,
     historyProvider,
+    ...(readPrice === undefined ? {} : { readPrice }),
   });
 }
 
@@ -444,6 +453,75 @@ describe("read-model routes", () => {
         evaluationsToday: 0,
       },
     ]);
+  });
+});
+
+describe("GET /trade-cards Greeks (PLAN.md 14.29)", () => {
+  afterEach(() => {
+    readPrice = undefined;
+  });
+
+  it("serves an option card's Greeks at the buy and live, from the feed's prices", async () => {
+    const now = Date.now();
+    const ts = Math.max(startOfDayIST(now) + 60_000, now - 3_600_000);
+    const expiry = now + 6 * 86_400_000;
+    const premium = (spot: number, at: number): number =>
+      optionPrice({
+        optionType: "CE",
+        spot,
+        strike: 25850,
+        years: yearsToExpiry(expiry, at),
+        vol: 0.12,
+      });
+    const card: TradeCard = {
+      signalId: "sig_greeks",
+      strategyId: "strat_momentum",
+      strategyName: "NIFTY Momentum",
+      ts,
+      basis: "OPTION_STRATEGY",
+      underlying: "NSE:NIFTY50-INDEX",
+      direction: "BULLISH",
+      contract: "NSE:NIFTY26DEC25850CE",
+      optionType: "CE",
+      strike: 25850,
+      expiry,
+      lotSize: 65,
+      action: "BUY",
+      entry: premium(25850, ts),
+      stopLoss: 100,
+      target: 300,
+      stopPoints: 50,
+      targetPoints: 100,
+      rewardRisk: 2,
+      estimated: false,
+      assumedDelta: null,
+      index: null,
+      reason: "momentum",
+      note: null,
+      greeksAtBuy: null,
+    };
+    await new TradeCardsRepository(connection.db).insert(card);
+    const prices = new Map([
+      ["NSE:NIFTY50-INDEX", 25900],
+      ["NSE:NIFTY26DEC25850CE", premium(25900, now)],
+    ]);
+    readPrice = (symbol) => prices.get(symbol) ?? null;
+    makeApp();
+
+    const response = await app.inject({ method: "GET", url: "/trade-cards" });
+
+    expect(response.statusCode).toBe(200);
+    const served = response
+      .json<Array<TradeCard & { greeks?: CardGreeks }>>()
+      .find((c) => c.signalId === "sig_greeks");
+    expect(served?.greeks?.now?.iv).toBeCloseTo(12, 1);
+    expect(served?.greeks?.now?.delta).toBeGreaterThan(0.5);
+    expect(served?.greeks?.now?.thetaPerDay).toBeLessThan(0);
+    // Stored as null: the card says why there is nothing at the buy.
+    expect(served?.greeks?.atBuy).toBeNull();
+    expect(served?.greeks?.note).toContain(
+      "no IV could be read from the buy price",
+    );
   });
 });
 

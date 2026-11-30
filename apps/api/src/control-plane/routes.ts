@@ -32,8 +32,9 @@ import {
   type BackfillReport,
 } from "../jobs/historical-backfill.js";
 import { resolveFnoLimits } from "@neelkanth/engines";
-import { startOfDayIST } from "@neelkanth/core";
+import { startOfDayIST, type TradeCard } from "@neelkanth/core";
 import { cardLive } from "../signals/card-status.js";
+import { cardGreeks } from "../signals/card-greeks.js";
 import { createStrategyRegistry } from "@neelkanth/strategies";
 import type { ApiServer } from "../server.js";
 import { NotFoundError, ValidationError } from "../errors.js";
@@ -272,6 +273,12 @@ export interface ControlPlaneDeps {
    * fetch, and saying so is more useful than an empty success.
    */
   historyProvider?: HistoryProvider | null;
+  /**
+   * The latest price the feed delivered for a symbol — the index and the
+   * card's contract, for a card's live Greeks (PLAN.md 14.29). Absent, the
+   * cards say there is no live price.
+   */
+  readPrice?: (symbol: string) => number | null;
 }
 
 /**
@@ -475,7 +482,9 @@ export function registerControlPlane(
     );
     const positions = runtime.getOpenPositions();
     const marketOpen = runtime.session().phase === "open";
-    return [...today, ...carried].map((card) => {
+    const cards = [...today, ...carried];
+    const spotsAtCard = await Promise.all(cards.map(spotAtCard));
+    return cards.map((card, i) => {
       const trade = bySignal.get(card.signalId) ?? null;
       const position =
         trade === null || trade.status !== "OPEN"
@@ -484,12 +493,52 @@ export function registerControlPlane(
               (p) =>
                 p.strategyId === trade.strategyId && p.symbol === trade.symbol,
             ) ?? null);
+      // The contract's live premium: the held position's own price first,
+      // else the feed's (PLAN.md 14.29).
+      const premium =
+        card.contract === null
+          ? null
+          : position !== null && position.symbol === card.contract
+            ? (position.ltp ?? null)
+            : (deps.readPrice?.(card.contract) ?? null);
       return {
         ...card,
         live: cardLive({ card, trade, position, now, marketOpen }),
+        greeks: cardGreeks({
+          card,
+          now,
+          marketOpen,
+          spot: deps.readPrice?.(card.underlying) ?? null,
+          premium,
+          spotAtCard: spotsAtCard[i] ?? null,
+          closed: trade !== null && trade.status !== "OPEN",
+        }),
       };
     });
   });
+
+  // The index at a card's time, from the stored 1m bars — only for a card
+  // made before 14.29 kept its Greeks at the buy. Looked up once per card.
+  const spotAtCardCache = new Map<string, number | null>();
+  async function spotAtCard(card: TradeCard): Promise<number | null> {
+    if (card.greeksAtBuy !== undefined || card.optionType === null) return null;
+    const cached = spotAtCardCache.get(card.signalId);
+    if (cached !== undefined) return cached;
+    const bars = await candles.findRange(
+      card.underlying,
+      "1m",
+      card.ts - 5 * 60_000,
+      card.ts + 60_000,
+    );
+    // A bar is stamped with its start: the last one before the card's time
+    // closed at it. A card at the open has none before it — the first bar's
+    // open is the index then.
+    const before = bars.filter((bar) => bar.ts < card.ts).at(-1);
+    const spot = before?.close ?? bars[0]?.open ?? null;
+    if (spotAtCardCache.size > 500) spotAtCardCache.clear();
+    spotAtCardCache.set(card.signalId, spot);
+    return spot;
+  }
   app.get("/risk-events", () => riskEvents.findRecent(LIST_LIMIT));
   app.get("/risk-logs", () => riskLogs.findRecent(LIST_LIMIT));
   // What the operator was told, and what failed to reach them (task 16.6).

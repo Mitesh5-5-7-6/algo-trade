@@ -1065,6 +1065,14 @@ table.data.odds-table td:first-child {
   font-size: 1rem;
 }
 
+/* A card's option Greeks, at the buy and live (PLAN.md 14.29) */
+table.data.greeks-table {
+  margin-top: 10px;
+}
+.greeks-move strong {
+  font-weight: 700;
+}
+
 /* Live state: prices, P&L, stop-to-target bars (2026-11-20) */
 .live-block {
   margin: 8px 0 10px;

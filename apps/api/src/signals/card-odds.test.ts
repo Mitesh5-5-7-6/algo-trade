@@ -116,6 +116,34 @@ describe("a trade card's odds (2026-11-18)", () => {
     expect(planned.body.rule).toBeUndefined();
   });
 
+  it("works an option strategy's levels back at the contract's own delta, and names it (14.30)", async () => {
+    const optionCard = card({
+      basis: "OPTION_STRATEGY",
+      entry: 400,
+      stopLoss: 340,
+      target: 520,
+      index: null,
+    });
+    const asked: OddsBody[] = [];
+    const odds = await oddsForCard(
+      optionCard,
+      { spot: 62_000, rule: null, indexSymbols: INDICES, delta: 0.6 },
+      (body) => {
+        asked.push(body);
+        return Promise.resolve({ status: 200, body: ANSWER });
+      },
+    );
+    // A call losing 60 at delta 0.6 is the index falling 100; gaining 120, rising 200.
+    expect(asked[0]).toMatchObject({
+      entry: 62_000,
+      stop: 61_900,
+      target: 62_200,
+    });
+    expect(odds.reason).toBe(
+      "levels worked back from the premium at delta 0.6",
+    );
+  });
+
   it("does not ask what it cannot: a stock, missing levels, no live index price", () => {
     const stock = oddsPlanFor(card({ basis: "DIRECT", index: null }), {
       spot: null,

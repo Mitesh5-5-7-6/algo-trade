@@ -5,6 +5,8 @@ import {
   cardTime,
   describeBasis,
   price,
+  signed,
+  thetaCoverPoints,
   type TradeCard,
 } from "./trade-card";
 
@@ -194,5 +196,18 @@ describe("the card's stop side and rules (14.19)", () => {
     expect(levels?.rebound).toBe(true);
     expect(levels?.t3).toBe(348.72);
     expect(levels?.t1).toBeCloseTo(261.58, 2);
+  });
+});
+describe("the Greeks block's helpers (PLAN.md 14.29)", () => {
+  it("signs a number with a real minus sign and never shows -0", () => {
+    expect(signed(12.4)).toBe("+12.40");
+    expect(signed(-3.14159, 1)).toBe("−3.1");
+    expect(signed(-0.001)).toBe("0.00");
+  });
+
+  it("turns theta into the index move a day that covers it", () => {
+    expect(thetaCoverPoints(-14, 0.56)).toBeCloseTo(25, 6);
+    expect(thetaCoverPoints(-14, -0.44)).toBeCloseTo(31.818, 2); // a put
+    expect(thetaCoverPoints(-2, 0.01)).toBeNull(); // far out of the money
   });
 });

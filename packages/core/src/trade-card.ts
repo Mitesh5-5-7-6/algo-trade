@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { EntityIdSchema, SymbolSchema, TimestampSchema } from "./primitives.js";
+import { GreeksSnapshotSchema } from "./greeks.js";
 
 /**
  * What to trade for one approved entry, in the operator's terms: the
@@ -117,5 +118,10 @@ export const TradeCardSchema = z.object({
   note: z.string().min(1).nullable(),
   /** The Time Machine's odds for the plan; absent until asked. */
   odds: CardOddsSchema.optional(),
+  /**
+   * The option's Greeks when the card was made (PLAN.md 14.29): null when no
+   * IV could be read from the premium; absent on a card made before them.
+   */
+  greeksAtBuy: GreeksSnapshotSchema.nullable().optional(),
 });
 export type TradeCard = z.infer<typeof TradeCardSchema>;

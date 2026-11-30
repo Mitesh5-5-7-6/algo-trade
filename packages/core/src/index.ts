@@ -23,3 +23,4 @@ export * from "./checkpoint.js";
 export * from "./day-context.js";
 export * from "./heavyweights.js";
 export * from "./lesson.js";
+export * from "./greeks.js";
