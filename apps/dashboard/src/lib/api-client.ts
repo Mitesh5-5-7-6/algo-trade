@@ -3,6 +3,7 @@ import type {
   Lesson,
   Order,
   Position,
+  PreMarketCheck,
   StrategyConfig,
 } from "@neelkanth/core";
 
@@ -330,6 +331,8 @@ export const api = {
     }),
   /** Today's trade cards: what to trade for each approved entry, newest first. */
   tradeCards: () => apiFetch<LiveTradeCard[]>("/trade-cards"),
+  /** The morning's pre-market check, or the latest kept (PLAN.md 20.11). */
+  preMarket: () => apiFetch<PreMarketCheck | null>("/pre-market"),
   /** The daily bars the scan can judge on, per symbol. */
   scanCoverage: () => apiFetch<ScanCoverage[]>("/research/scan/coverage"),
   /** The pre-open F&O scan for one trading day. A few seconds. */

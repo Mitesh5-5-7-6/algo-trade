@@ -355,6 +355,7 @@ export async function bootstrap(
   }
 
   // --- Runtime (plan/05 §3) ---
+  const quoteSource = fyersBroker;
   const runtime = await startEngineRuntime({
     redis,
     mongo,
@@ -363,6 +364,10 @@ export async function bootstrap(
     ...(paperOrderMonitor === undefined ? {} : { paperOrderMonitor }),
     mode: config.BROKER_MODE,
     liveState,
+    // The pre-market check's one FYERS quotes call a morning (PLAN.md 20.11).
+    ...(quoteSource === null
+      ? {}
+      : { readQuotes: (symbols) => quoteSource.getQuotes(symbols) }),
     // A trade card's odds (2026-11-18), from the research service the
     // dashboard's Time Machine uses — never computed in this process (D16).
     ...(config.RESEARCH_API_URL === undefined ||
@@ -677,6 +682,8 @@ export async function bootstrap(
     // that has not set it has no history capability, deliberately.
     historyProvider:
       fyersBroker !== null && fyersBroker.supportsHistory ? fyersBroker : null,
+    // A trade card's live Greeks (PLAN.md 14.29) read the feed's latest prices.
+    readPrice: (symbol) => liveState.prices.get(symbol) ?? null,
   });
 
   // The operator's way to the separate research service (design §6.1 D16).

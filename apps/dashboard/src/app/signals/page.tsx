@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { describePreMarketCheck } from "@neelkanth/core";
 import { api, ApiError } from "@/lib/api-client";
 import { describeVerdict, pct } from "@/lib/odds";
 import { qk } from "@/lib/query-keys";
@@ -12,10 +13,15 @@ import {
   bareSymbol,
   cardCheckpoints,
   cardTime,
+  isTestSubject,
   describeBasis,
   describeExit,
   price,
+  signed,
+  thetaCoverPoints,
+  type CardGreeks,
   type CardLive,
+  type GreeksSnapshot,
   type LiveTradeCard,
 } from "@/lib/trade-card";
 
@@ -38,7 +44,9 @@ export default function SignalsPage() {
   // The Phase 14 test subjects trade the index ×1–3 to exercise the pipeline;
   // hidden by default (operator decision 2026-11-27), one click to show.
   const [showSubjects, setShowSubjects] = useState(false);
-  const subjects = (cards.data ?? []).filter((c) => isTestSubject(c.strategyId));
+  const subjects = (cards.data ?? []).filter((c) =>
+    isTestSubject(c.strategyId),
+  );
   const shown = (cards.data ?? []).filter(
     (c) => showSubjects || !isTestSubject(c.strategyId),
   );
@@ -52,6 +60,7 @@ export default function SignalsPage() {
         the price it holds at, the P&amp;L, and how close it is to its stop or
         target. Refreshes every 5 seconds.
       </p>
+      <PreMarketPanel />
       {cards.isError && <p className="login-error">{message(cards.error)}</p>}
       {cards.isPending && <p className="hint">Loading today&apos;s signals…</p>}
       {subjects.length > 0 && (
@@ -87,9 +96,66 @@ export default function SignalsPage() {
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;
 
-/** The Phase 14 test subjects, as `apps/api/src/paper/subject.ts` names them. */
-const isTestSubject = (strategyId: string): boolean =>
-  strategyId.startsWith("subject_");
+/**
+ * The morning's pre-market check (PLAN.md 20.11): the operator's
+ * pre-market-checklist skill, read from FYERS at 09:13 IST. The same lines
+ * the Telegram message carries.
+ */
+function PreMarketPanel() {
+  const check = useQuery({
+    queryKey: qk.preMarket,
+    queryFn: api.preMarket,
+    refetchInterval: 60_000,
+  });
+  if (check.isError)
+    return <p className="hint">Pre-market check: {message(check.error)}</p>;
+  const data = check.data;
+  if (data === undefined) return null;
+  if (data === null)
+    return (
+      <section className="panel pre-market">
+        <p className="panel-title">Pre-market check</p>
+        <p className="hint">
+          None kept yet: the first runs at 09:13 IST on a trading day.
+        </p>
+      </section>
+    );
+  const today =
+    data.date === new Date(Date.now() + 19_800_000).toISOString().slice(0, 10);
+  const tone =
+    data.overall.verdict === "ALIGNED_BULLISH"
+      ? "pos"
+      : data.overall.verdict === "ALIGNED_BEARISH"
+        ? "neg"
+        : "";
+  const lines = describePreMarketCheck(data);
+  const overall = lines.pop();
+  return (
+    <section className="panel pre-market">
+      <p className="panel-title">
+        Pre-market check · {data.date} {cardTime(data.at)} IST
+        {!today && <span className="hint"> (not today's)</span>}
+      </p>
+      <ul className="odds-notes">
+        {lines.map((line) => (
+          <li key={line}>{line}</li>
+        ))}
+      </ul>
+      <p className={tone}>
+        <strong>{overall}</strong>
+      </p>
+      {data.notes.length > 0 && (
+        <p className="hint">Not read: {data.notes.join("; ")}.</p>
+      )}
+      <p className="hint">
+        Signals, not predictions. The gap is the index future's{" "}
+        {data.basis === "PRE_OPEN" ? "pre-open price" : "price at the open"}{" "}
+        against its own previous close (FYERS has no GIFT Nifty); breadth is the
+        index's heavyweights.
+      </p>
+    </section>
+  );
+}
 
 function Card({ card }: { card: LiveTradeCard }) {
   const what =
@@ -138,15 +204,18 @@ function Card({ card }: { card: LiveTradeCard }) {
             <tr>
               <td>T1 · T2 · T3 (final)</td>
               <td className="num mono">
-                {price(round2(checkpoints.t1))} · {price(round2(checkpoints.t2))}{" "}
-                · {price(round2(checkpoints.t3))}
+                {price(round2(checkpoints.t1))} ·{" "}
+                {price(round2(checkpoints.t2))} ·{" "}
+                {price(round2(checkpoints.t3))}
                 {checkpoints.on !== card.contract && (
-                  <div className="hint">{bareSymbol(checkpoints.on)} levels</div>
+                  <div className="hint">
+                    {bareSymbol(checkpoints.on)} levels
+                  </div>
                 )}
                 {checkpoints.rebound && (
                   <div className="hint">
-                    Rebound trade (near pivot support or resistance): the
-                    target is T1
+                    Rebound trade (near pivot support or resistance): the target
+                    is T1
                   </div>
                 )}
                 {checkpoints.stopPastT1 ? (
@@ -195,14 +264,17 @@ function Card({ card }: { card: LiveTradeCard }) {
           )}
         </tbody>
       </table>
+      {card.greeks !== undefined && (
+        <GreeksBlock card={card} greeks={card.greeks} />
+      )}
       <Odds card={card} />
       {checkpoints !== null && (
         <p className="hint">
           One buy, one exit. At T1 and T2 the chance of reaching the next level
-          is checked: below 40% everything is sold there; otherwise it holds
-          and the stop moves a little above the level left behind (the buy
-          price, then T1). At SL1 and SL2 the chance of a bounce is checked:
-          below 40% it exits early, for a smaller loss.
+          is checked: below 40% everything is sold there; otherwise it holds and
+          the stop moves a little above the level left behind (the buy price,
+          then T1). At SL1 and SL2 the chance of a bounce is checked: below 40%
+          it exits early, for a smaller loss.
         </p>
       )}
       <p className="hint">{card.reason}</p>
@@ -211,6 +283,98 @@ function Card({ card }: { card: LiveTradeCard }) {
     </section>
   );
 }
+
+/**
+ * The option's Greeks at the buy and now (PLAN.md 14.29, operator decision
+ * 2026-11-30): the "now" column is worked out on every refresh from the
+ * index's and the contract's latest prices, so it follows the market.
+ */
+function GreeksBlock({
+  card,
+  greeks,
+}: {
+  card: LiveTradeCard;
+  greeks: CardGreeks;
+}) {
+  const { atBuy, now, move } = greeks;
+  if (atBuy === null && now === null)
+    return greeks.note === null ? null : (
+      <p className="hint">Greeks: {greeks.note}.</p>
+    );
+  const index = bareSymbol(card.underlying).replace(/50-INDEX$|-INDEX$/, "");
+  const rows: Array<[string, (g: GreeksSnapshot) => string]> = [
+    [index, (g) => price(round2(g.spot))],
+    ["Premium", (g) => price(round2(g.premium))],
+    ["IV", (g) => `${g.iv.toFixed(1)}%`],
+    ["Delta", (g) => g.delta.toFixed(2)],
+    ["Gamma", (g) => g.gamma.toFixed(4)],
+    ["Theta / day", (g) => signed(g.thetaPerDay, 1)],
+    ["Vega", (g) => g.vega.toFixed(1)],
+    ["Days to expiry", (g) => g.daysToExpiry.toFixed(1)],
+  ];
+  const latest = now ?? atBuy;
+  const cover =
+    latest === null ? null : thetaCoverPoints(latest.thetaPerDay, latest.delta);
+  const way = card.direction === "BULLISH" ? "up" : "down";
+  return (
+    <>
+      <table className="data odds-table greeks-table">
+        <thead>
+          <tr>
+            <th>Greeks</th>
+            <th className="num">
+              At buy{atBuy !== null && ` ${cardTime(atBuy.at)}`}
+            </th>
+            <th className="num">Now</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(([label, show]) => (
+            <tr key={label}>
+              <td>{label}</td>
+              <td className="num mono">{atBuy === null ? "—" : show(atBuy)}</td>
+              <td className="num mono">{now === null ? "—" : show(now)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {move !== null && (
+        <p className="hint greeks-move">
+          Since the buy the premium is{" "}
+          <strong className={tone(move.total)}>{signed(move.total)}</strong>:{" "}
+          {index} move{" "}
+          <span className={tone(move.index)}>{signed(move.index)}</span>
+          {" · "}time{" "}
+          <span className={tone(move.time)}>{signed(move.time)}</span>
+          {" · "}IV{" "}
+          <span className={tone(move.volatility)}>
+            {signed(move.volatility)}
+          </span>
+        </p>
+      )}
+      {latest !== null && (
+        <p className="hint">
+          Time decay: {signed(latest.thetaPerDay, 1)} a day
+          {card.lotSize !== null &&
+            ` (${formatSignedINR(latest.thetaPerDay * card.lotSize)} a lot)`}
+          {cover !== null &&
+            `; ${index} must move about ${String(Math.round(cover))} points ${way} a day just to cover it`}
+          .
+        </p>
+      )}
+      <p className="hint">
+        Delta: premium change for a 1-point {index} move. Gamma: how fast delta
+        changes. Theta: lost each day to time. Vega: change for a 1-point move
+        in IV. IV is read back from the premium.
+        {greeks.note !== null && ` ${capitalise(greeks.note)}.`}
+      </p>
+    </>
+  );
+}
+
+const tone = (n: number): string => (n > 0 ? "pos" : n < 0 ? "neg" : "");
+const capitalise = (s: string): string =>
+  s.charAt(0).toUpperCase() + s.slice(1);
 
 /** The Time Machine's odds for the card's plan, as the research service gave them. */
 function Odds({ card }: { card: LiveTradeCard }) {

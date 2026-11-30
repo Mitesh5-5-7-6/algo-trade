@@ -71,8 +71,8 @@ const round2 = (n: number): number => Math.round(n * 100) / 100;
  *
  * An index strategy's card carries the index levels the strategy set. An
  * option strategy's carries premium levels only, so they are worked back to
- * the index at the same assumed delta the card uses the other way — and the
- * plan says it is estimated. A stock's has no stored 5-minute bars in the
+ * the index at the contract's own delta when it is known (PLAN.md 14.30),
+ * else the assumed one — and the plan says it is estimated. A stock's has no stored 5-minute bars in the
  * research data, which holds the indices.
  */
 export function oddsPlanFor(
@@ -162,6 +162,8 @@ export function summarizeOdds(
   answer: unknown,
   plan: NonNullable<CardOdds["plan"]>,
   ruleType: string | null,
+  /** The delta an estimated plan's levels were worked back at. */
+  delta: number = ASSUMED_ATM_DELTA,
 ): CardOdds {
   const a = answer as OddsAnswer;
   const r = a.result?.resampled;
@@ -173,7 +175,7 @@ export function summarizeOdds(
   return {
     status: "OK",
     reason: plan.estimated
-      ? `levels worked back from the premium at delta ${String(ASSUMED_ATM_DELTA)}`
+      ? `levels worked back from the premium at delta ${String(delta)}`
       : null,
     plan,
     replays: r.replays,
@@ -221,6 +223,7 @@ export async function oddsForCard(
         answer.body,
         planned.plan,
         planned.body.rule?.type ?? null,
+        context.delta ?? ASSUMED_ATM_DELTA,
       );
     const message = (answer.body as { error?: { message?: string } } | null)
       ?.error?.message;

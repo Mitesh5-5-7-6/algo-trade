@@ -26,6 +26,7 @@ import {
   CandlesRepository,
   OrdersRepository,
   SignalContextsRepository,
+  PreMarketChecksRepository,
   PaperBrokerOrdersRepository,
   PaperReconciliationsRepository,
   PnlSnapshotsRepository,
@@ -86,8 +87,15 @@ import { reconcilePaperBook } from "./paper-reconciliation.js";
 import { instrumentLookup } from "./synthetic-index.js";
 import { FEED_SILENCE_MS, feedSilentSeconds } from "./feed-health.js";
 import { catchUpSession } from "./session-catch-up.js";
-import { buildTradeCard, optionUnderlyingOf } from "../signals/trade-card.js";
+import { optionUnderlyingOf } from "../signals/trade-card.js";
 import { oddsForCard, type AskOdds } from "../signals/card-odds.js";
+import { cardWithGreeks } from "../signals/card-greeks.js";
+import { PreMarketDesk } from "../pre-market/pre-market-desk.js";
+import {
+  expiryCloseTs,
+  planExpirySettlements,
+  type ExpirySettlementPorts,
+} from "./expiry-settlement.js";
 import type { RuntimeControls } from "../control-plane/controls.js";
 import { INDEX_OF, LessonDesk } from "../learning/lesson-desk.js";
 
@@ -232,6 +240,13 @@ export async function startEngineRuntime(deps: {
    * morning read (PLAN.md 20.10). Absent, lessons needing it say "unknown".
    */
   fetchDayContext?: (date: string) => Promise<unknown>;
+  /**
+   * FYERS quotes, up to 50 symbols a call, for the pre-market check (PLAN.md
+   * 20.11). Absent — no FYERS broker — the check does not run.
+   */
+  readQuotes?: (
+    symbols: readonly string[],
+  ) => Promise<ReadonlyMap<string, { last: number; prevClose: number }>>;
 }): Promise<EngineRuntime> {
   const { redis, logger } = deps;
   const db = deps.mongo.db;
@@ -694,6 +709,30 @@ export async function startEngineRuntime(deps: {
   });
   await lessonDesk.refreshLessons();
 
+  // --- The pre-market check (PLAN.md 20.11) — off the order path ---
+  const preMarketChecks = new PreMarketChecksRepository(db);
+  const preMarketDesk =
+    deps.readQuotes === undefined
+      ? null
+      : new PreMarketDesk({
+          readQuotes: deps.readQuotes,
+          futureOf: (underlying, now) =>
+            instruments.nearestFuture(underlying, now)?.symbol ?? null,
+          overnight: (date) => {
+            const day = lessonDesk.currentDay();
+            return day === null || day.date !== date
+              ? undefined
+              : day.overnight;
+          },
+          save: (check) => preMarketChecks.save(check),
+          publish: (check) =>
+            publish("PRE_MARKET_CHECK", { ...check, mode: deps.mode }),
+          onError,
+        });
+  preMarketChecks.ensureIndexes().catch((error: unknown) => {
+    onError(error, { where: "preMarketChecks.ensureIndexes" });
+  });
+
   // --- Risk Engine ---
   const riskPorts: RiskPorts = {
     readSession: () => Promise.resolve<SessionPhase>(state.session.phase),
@@ -893,13 +932,22 @@ export async function startEngineRuntime(deps: {
               now,
             );
     const config = await strategiesRepo.findById(signal.strategyId);
-    const card = buildTradeCard(signal, {
-      strategyName: config?.name ?? signal.strategyId,
-      contract,
-      premium:
-        contract === null ? null : (lastPrices.get(contract.symbol) ?? null),
-    });
-    if (card === null) return;
+    // The option's Greeks at the buy (PLAN.md 14.29), kept with the card so
+    // the Signals page can show what changed since; the estimates at the
+    // contract's own delta, not an assumed 0.5 (14.30).
+    const made = cardWithGreeks(
+      signal,
+      {
+        strategyName: config?.name ?? signal.strategyId,
+        contract,
+        premium:
+          contract === null ? null : (lastPrices.get(contract.symbol) ?? null),
+      },
+      lastPrices.get(signal.underlyingSymbol ?? signal.symbol) ?? null,
+      now,
+    );
+    if (made === null) return;
+    const { card, delta } = made;
     await tradeCards.insert(card);
     // The Time Machine's odds for the plan, asked of the research service —
     // the order is already placed, so this can only delay the message, by at
@@ -911,6 +959,7 @@ export async function startEngineRuntime(deps: {
         rule:
           config === null ? null : { type: config.type, params: config.params },
         indexSymbols: settings.indexSymbols,
+        ...(delta === undefined ? {} : { delta }),
       },
       deps.askOdds ?? null,
     );
@@ -1320,6 +1369,69 @@ export async function startEngineRuntime(deps: {
     });
   };
 
+  // --- Expiry settlement (PLAN.md 14.32) ---
+  // An option held past its expiry can never be exited the ordinary way: no
+  // price arrives for it again. It is settled at its value at expiry, in the
+  // paper book and the orders alike, and closed through the engines.
+  const settlementPorts: ExpirySettlementPorts = {
+    // The master drops a contract once it expires; the card that named it
+    // keeps the date.
+    expiryOf: async (symbol) =>
+      instruments.get(symbol)?.expiry ??
+      (await tradeCards.expiryOfContract(symbol)),
+    indexCloseOn: async (index, expiry) => {
+      const close = expiryCloseTs(expiry);
+      const bars = await candles.findRange(
+        index,
+        "1m",
+        close - 30 * 60_000,
+        close,
+      );
+      return bars.at(-1)?.close ?? null;
+    },
+  };
+  const settleWarned = new Set<string>();
+  let settling = false;
+  const settleExpired = async (now: number): Promise<void> => {
+    if (settling) return;
+    settling = true;
+    try {
+      const { settlements, skipped } = await planExpirySettlements({
+        now,
+        mode: deps.mode,
+        positions: positionEngine.getOpenPositions(),
+        ports: settlementPorts,
+      });
+      for (const s of skipped) {
+        if (settleWarned.has(s.positionId)) continue;
+        settleWarned.add(s.positionId);
+        log.warn(s, "an expired option position could not be settled");
+      }
+      for (const s of settlements) {
+        if (s.book !== null && paperBook !== null)
+          await paperBook.record(s.book);
+        await orders.insert(s.order);
+        await publish("ORDER_FILLED", s.fill);
+        log.info(
+          {
+            positionId: s.position.positionId,
+            symbol: s.position.symbol,
+            qty: s.position.qty,
+            indexClose: s.indexClose,
+            value: s.value,
+          },
+          "expired option settled at its value at expiry",
+        );
+      }
+      if (settlements.length > 0) await drainFills();
+    } catch (error) {
+      onError(error, { where: "settleExpired" });
+    } finally {
+      settling = false;
+    }
+  };
+  let settleMinute = -1;
+
   // --- Boot sequence (plan/05 §3, plan/22 §4) ---
   // Hydrate open positions, reconcile stuck orders, then enable strategies
   // (which registers + warms their indicators). The kill flag was honored by
@@ -1347,6 +1459,8 @@ export async function startEngineRuntime(deps: {
       );
     }
   }
+  // Before reconciliation, so the book and the orders already agree on it.
+  await settleExpired(Date.now());
   for (const order of await orders.findByStatus(["PLACED", "PENDING"])) {
     await orderManager.reconcile(order);
   }
@@ -1716,6 +1830,12 @@ export async function startEngineRuntime(deps: {
       void refreshPivots(now);
       void lessonDesk.refreshDay(now);
       void lessonDesk.refreshLessons(now);
+      void preMarketDesk?.tick(now, evaluation.phase);
+      // Once a minute: an expiry's own close settles what it left open.
+      if (Math.floor(now / 60_000) !== settleMinute) {
+        settleMinute = Math.floor(now / 60_000);
+        void settleExpired(now);
+      }
       if (evaluation.phase === "open") void optionChainArchiver.tick(now);
       if (evaluation.phase === "open") {
         await exitEngine.onSessionTick(

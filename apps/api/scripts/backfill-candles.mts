@@ -36,7 +36,14 @@
  *                                 (Budget 1 Feb, Diwali Muhurat)
  *   --days-per-range=N            days per fetched range (default: --max-days)
  *   --delay-ms=N                  gap between calls (default 250)
- *   --dns=A,B                     resolvers, when the local one refuses the
+ *   --token-db=NAME               where the dashboard stored the FYERS token
+ *                                 (default: the database MONGO_URI names —
+ *                                 the trading one; never --db, which holds
+ *                                 bars, not tokens)
+ *   --token-from-db               ignore FYERS_ACCESS_TOKEN (a stale one in
+ *                                 .env.local otherwise wins) and use the token
+ *                                 the dashboard stored today
+ *   --dns=A,B                    resolvers, when the local one refuses the
  *                                 SRV lookup a mongodb+srv:// URI needs
  *   --dry-run                     fetch and report, write nothing
  *
@@ -53,6 +60,7 @@
 import dns from "node:dns";
 import { MongoClient } from "mongodb";
 import { FyersHistoryProvider, RateLimiter } from "@neelkanth/broker";
+import { BrokerTokensRepository } from "@neelkanth/db";
 import {
   backfillSucceeded,
   formatBackfillReport,
@@ -155,7 +163,10 @@ async function main(): Promise<void> {
         "no symbols: pass --symbols=A,B or set indexSymbols in global settings",
       );
 
-    const token = await loadToken(db, appId);
+    // The token lives where the dashboard stored it — the trading database
+    // MONGO_URI names — not in the research database the bars go to
+    // (2026-11-30: read from --db, it found no operator and no token).
+    const token = await loadToken(client.db(args.get("token-db")), appId);
     const candles = db.collection("candles");
 
     // The backfill's OWN limiter, never the live order path's. Design §7.2
@@ -279,7 +290,11 @@ async function loadToken(
   db: import("mongodb").Db,
   _appId: string,
 ): Promise<string> {
-  const envToken = process.env["FYERS_ACCESS_TOKEN"];
+  // PowerShell cannot blank a variable for one command, so the flag is the
+  // portable way past a stale FYERS_ACCESS_TOKEN in .env.local.
+  const envToken = args.has("token-from-db")
+    ? undefined
+    : process.env["FYERS_ACCESS_TOKEN"];
   if (envToken) return envToken;
 
   const keyHex = process.env["TOKEN_ENCRYPTION_KEY"];
@@ -290,26 +305,22 @@ async function loadToken(
 
   const user = await db.collection("users").findOne({});
   if (!user) throw new Error("no operator account in the users collection");
-  const row = await db
-    .collection("broker_tokens")
-    .findOne({ userId: user["userId"] as string });
-  if (!row)
+
+  // The repository that wrote the row reads it back. A hand-copied decrypt
+  // here read `accessToken`, a field the repository never writes (it writes
+  // `encryptedToken`), and crashed on Buffer.from(undefined) — 2026-11-30.
+  const stored = await new BrokerTokensRepository(db, keyHex).getDecryptedToken(
+    user["userId"] as string,
+  );
+  if (!stored)
     throw new Error(
       "no FYERS token stored — connect the broker from Settings first",
     );
-
-  // Same AES-256-GCM layout BrokerTokensRepository writes: iv | authTag | ct.
-  const { createDecipheriv } = await import("node:crypto");
-  const data = Buffer.from(row["accessToken"] as string, "base64");
-  const decipher = createDecipheriv(
-    "aes-256-gcm",
-    Buffer.from(keyHex, "hex"),
-    data.subarray(0, 12),
-  );
-  decipher.setAuthTag(data.subarray(12, 28));
-  return (
-    decipher.update(data.subarray(28)).toString("utf8") + decipher.final("utf8")
-  );
+  if (stored.expiresAt <= Date.now())
+    throw new Error(
+      "the stored FYERS token has expired — log in to FYERS from the dashboard Settings first",
+    );
+  return stored.accessToken;
 }
 
 main().catch((error: unknown) => {

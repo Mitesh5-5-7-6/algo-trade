@@ -47,6 +47,19 @@ export class TradeCardsRepository {
     return docs.map((doc) => TradeCardSchema.parse(doc));
   }
 
+  /**
+   * When a contract expires, from the newest card that named it — for a
+   * contract already gone from the instrument master (PLAN.md 14.32).
+   */
+  async expiryOfContract(contract: string): Promise<number | null> {
+    const doc = await this.collection.findOne(
+      { contract, expiry: { $type: "number" } },
+      { projection: { _id: 0, expiry: 1 }, sort: { ts: -1 } },
+    );
+    const expiry = (doc as { expiry?: unknown } | null)?.expiry;
+    return typeof expiry === "number" ? expiry : null;
+  }
+
   /** Cards at or after `since`, newest first, at most `limit`. */
   async findSince(since: number, limit: number): Promise<TradeCard[]> {
     const docs = await this.collection

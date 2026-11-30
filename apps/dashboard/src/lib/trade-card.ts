@@ -1,6 +1,6 @@
-import type { TradeCard } from "@neelkanth/core";
+import type { CardGreeks, GreeksSnapshot, TradeCard } from "@neelkanth/core";
 
-export type { TradeCard };
+export type { CardGreeks, GreeksSnapshot, TradeCard };
 
 /** A price for a card: Indian grouping, at most two decimals, or a dash. */
 export function price(value: number | null): string {
@@ -17,6 +17,28 @@ export function cardTime(ts: number): string {
 /** `NSE:BANKNIFTY26NOV62100CE` → `BANKNIFTY26NOV62100CE`. */
 export function bareSymbol(symbol: string): string {
   return symbol.replace(/^[A-Z]+:/, "");
+}
+
+/**
+ * The Phase 14 test subjects (ORB, EMA crossover), as
+ * `apps/api/src/paper/subject.ts` names them. They hold the INDEX itself, a
+ * few units, to test the pipeline against its replay (PHASE_14 design D1) —
+ * never an option — so their prices are index points.
+ */
+export function isTestSubject(strategyId: string): boolean {
+  return strategyId.startsWith("subject_");
+}
+
+/** `NSE:NIFTY50-INDEX` → `NIFTY 50 index`; null for anything that is not an index. */
+export function indexName(symbol: string): string | null {
+  const m = /^[A-Z]+:([A-Z0-9]+)-INDEX$/.exec(symbol);
+  if (m === null) return null;
+  const name = m[1] ?? "";
+  return name === "NIFTY50"
+    ? "NIFTY 50 index"
+    : name === "NIFTYBANK"
+      ? "BANK NIFTY index"
+      : `${name} index`;
 }
 
 /** Where the card's numbers come from, in the operator's words. */
@@ -57,7 +79,31 @@ export type CardLive =
     }
   | { state: "NOT_FILLED" };
 
-export type LiveTradeCard = TradeCard & { live?: CardLive };
+export type LiveTradeCard = TradeCard & {
+  live?: CardLive;
+  /** The option's Greeks, at the buy and live (PLAN.md 14.29). */
+  greeks?: CardGreeks;
+};
+
+/** A signed number: "+12.40", "−3.10" (a real minus sign), "0.00". */
+export function signed(value: number, digits = 2): string {
+  const fixed = Math.abs(value).toFixed(digits);
+  if (Number(fixed) === 0) return (0).toFixed(digits);
+  return `${value < 0 ? "−" : "+"}${fixed}`;
+}
+
+/**
+ * The index move a day that time decay costs: theta over delta, in index
+ * points — what the index must move the trade's way just to stand still.
+ * Null when delta is too small for the answer to mean anything.
+ */
+export function thetaCoverPoints(
+  thetaPerDay: number,
+  delta: number,
+): number | null {
+  if (Math.abs(delta) < 0.05) return null;
+  return Math.abs(thetaPerDay) / Math.abs(delta);
+}
 
 /**
  * The three-part target the Exit Engine runs (PLAN.md 14.17): the way from
@@ -166,7 +212,10 @@ export function describeExit(reason: string | null): string {
     case "STRATEGY_EXIT":
       return "Strategy exit";
     case "MANUAL":
+    case "MANUAL_EMERGENCY":
       return "Closed by hand";
+    case "EXPIRY":
+      return "Expired — settled at its value at expiry";
     default:
       return reason ?? "Closed";
   }

@@ -295,6 +295,43 @@ describe("the catalogue: INFO (task 16.4)", () => {
     );
   });
 
+  it("sends the morning's pre-market check to the operations chat (PLAN.md 20.11)", async () => {
+    const h = await harness();
+    h.emit("PRE_MARKET_CHECK", {
+      date: "2026-12-01",
+      at: TS,
+      basis: "PRE_OPEN",
+      us: null,
+      vix: { level: 16.4, changePct: 2.1, verdict: "HIGHER_VOLATILITY" },
+      gaps: [],
+      breadth: [
+        {
+          underlying: "NIFTY",
+          total: 11,
+          up: 3,
+          down: 8,
+          flat: 0,
+          verdict: "SELLERS_STRONG",
+        },
+      ],
+      overall: { bullish: 0, bearish: 1, verdict: "TOO_FEW" },
+      notes: ["no US overnight close is kept for today"],
+      mode: "paper",
+    });
+    expect(h.sent.map((n) => [n.severity, n.title, n.chat])).toEqual([
+      ["INFO", "Pre-market check — 2026-12-01", "operations"],
+    ]);
+    expect(h.sent[0]?.body).toContain(
+      "India VIX: 16.40 (above 15) → higher volatility",
+    );
+    expect(h.sent[0]?.body).toContain(
+      "NIFTY heavyweights: 3 up, 8 down, 0 flat of 11 → sellers strong",
+    );
+    expect(h.sent[0]?.body).toContain(
+      "Not read: no US overnight close is kept for today",
+    );
+  });
+
   it("sends no INFO when INFO is off, and still sends the rest", async () => {
     const h = await harness({ includeInfo: false });
     h.emit("ORDER_FILLED", fill());

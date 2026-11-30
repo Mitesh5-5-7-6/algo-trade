@@ -307,16 +307,22 @@ describe("every entry reaches a completed Trade (§3.8)", () => {
   });
 
   /**
-   * The test above covers every reason in the schema but one. This ties it to
+   * The test above covers every reason in the schema but two. This ties it to
    * `ExitReasonSchema` itself, so a reason added later without a producer —
    * a label nothing can ever write — fails here rather than going unnoticed.
-   * BROKER_RECONCILIATION is the deliberate exception: it describes a position
-   * that went away without being asked to, which belongs with reconciliation.
+   * The two deliberate exceptions are closes no exit decision makes:
+   * BROKER_RECONCILIATION, a position that went away without being asked to,
+   * which belongs with reconciliation; and EXPIRY, an option settled at its
+   * value at expiry, produced and tested in
+   * `apps/api/src/engines/expiry-settlement.ts` (PLAN.md 14.32).
    */
-  it("covers every exit reason but BROKER_RECONCILIATION", () => {
-    expect(
-      ExitReasonSchema.options.filter((r) => r !== "BROKER_RECONCILIATION"),
-    ).toEqual(expect.arrayContaining([...REACHED]));
-    expect(ExitReasonSchema.options).toHaveLength(REACHED.length + 1);
+  it("covers every exit reason but BROKER_RECONCILIATION and EXPIRY", () => {
+    const outside = new Set(["BROKER_RECONCILIATION", "EXPIRY"]);
+    expect(ExitReasonSchema.options.filter((r) => !outside.has(r))).toEqual(
+      expect.arrayContaining([...REACHED]),
+    );
+    expect(ExitReasonSchema.options).toHaveLength(
+      REACHED.length + outside.size,
+    );
   });
 });

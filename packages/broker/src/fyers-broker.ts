@@ -27,6 +27,15 @@ import {
   type FyersOrderUpdate,
 } from "fyers-api-v3";
 
+/** One symbol's quote from FYERS's `/data/quotes` (PLAN.md 20.11). */
+export interface FyersQuote {
+  symbol: string;
+  /** The last traded price — in the pre-open, the matched price once there is one. */
+  last: number;
+  prevClose: number;
+  open?: number;
+}
+
 export interface FyersBrokerDeps {
   appId: string;
   getToken: () => Promise<string | null>;
@@ -709,6 +718,71 @@ export class FyersBroker implements Broker, HistoryProvider {
 
   private get requestTimeoutMs(): number {
     return this.deps.requestTimeoutMs ?? 10_000;
+  }
+
+  /**
+   * The latest quote of up to 50 symbols in one request — GET `/data/quotes`,
+   * FYERS's limit per call on every plan (PLAN.md 20.11, the pre-market
+   * check). A data call: not on the order path's budget, so this does not
+   * take `checkRateLimit`. A symbol FYERS could not quote is absent from the
+   * map; a failed request throws, with FYERS's own message.
+   */
+  async getQuotes(
+    symbols: readonly string[],
+  ): Promise<Map<string, FyersQuote>> {
+    if (symbols.length === 0) return new Map();
+    if (symbols.length > 50)
+      throw new Error(
+        `FyersBroker.getQuotes: ${String(symbols.length)} symbols; FYERS quotes at most 50 a request`,
+      );
+    const token = await this.deps.getToken();
+    if (!token) throw new Error("FyersBroker.getQuotes: no access token");
+    const response = await fetch(
+      `https://api-t1.fyers.in/data/quotes?symbols=${symbols.map(encodeURIComponent).join(",")}`,
+      {
+        method: "GET",
+        headers: await this.getHeaders(token),
+        signal: AbortSignal.timeout(this.requestTimeoutMs),
+      },
+    );
+    const data = (await response.json()) as {
+      s?: string;
+      message?: string;
+      d?: Array<{
+        n?: string;
+        s?: string;
+        v?: {
+          lp?: number;
+          prev_close_price?: number;
+          open_price?: number;
+          ch?: number;
+          chp?: number;
+        };
+      }>;
+    };
+    if (!response.ok || data.s !== "ok")
+      throw new Error(
+        `FYERS quotes refused (HTTP ${String(response.status)}): ${data.message ?? "no message"}`,
+      );
+    const quotes = new Map<string, FyersQuote>();
+    for (const row of data.d ?? []) {
+      const v = row.v;
+      if (
+        row.s !== "ok" ||
+        typeof row.n !== "string" ||
+        v === undefined ||
+        typeof v.lp !== "number" ||
+        typeof v.prev_close_price !== "number"
+      )
+        continue;
+      quotes.set(row.n, {
+        symbol: row.n,
+        last: v.lp,
+        prevClose: v.prev_close_price,
+        ...(typeof v.open_price === "number" ? { open: v.open_price } : {}),
+      });
+    }
+    return quotes;
   }
 
   async readOptionChain(

@@ -15,12 +15,12 @@ describe("event catalog (plan/09 §6)", () => {
   // that explained nothing. 21 since task 16.3 made six logged-only states
   // events (feed silent/recovered, trading halted/resumed, token
   // missing/restored) so the operator can be told; 22 since TRADE_CARD
-  // (2026-11-18), the approved entry as a card. The count is asserted
-  // literally so adding an event is always a deliberate edit here, never a
-  // silent one.
-  it("contains exactly the 22 catalogued events, no duplicates", () => {
-    expect(EVENT_NAMES).toHaveLength(22);
-    expect(new Set(EVENT_NAMES).size).toBe(22);
+  // (2026-11-18), the approved entry as a card; 23 since PRE_MARKET_CHECK
+  // (PLAN.md 20.11), the morning's check. The count is asserted literally so
+  // adding an event is always a deliberate edit here, never a silent one.
+  it("contains exactly the 23 catalogued events, no duplicates", () => {
+    expect(EVENT_NAMES).toHaveLength(23);
+    expect(new Set(EVENT_NAMES).size).toBe(23);
   });
 
   it("has a payload schema for every event name", () => {

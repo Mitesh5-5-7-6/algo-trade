@@ -197,7 +197,9 @@ async function loadAuth(): Promise<{
 
     // Same AES-256-GCM layout BrokerTokensRepository writes: iv | authTag | ct.
     const { createDecipheriv } = await import("node:crypto");
-    const data = Buffer.from(row.accessToken as string, "base64");
+    // BrokerTokensRepository writes `encryptedToken`; `accessToken` was never a
+    // stored field and crashed on Buffer.from(undefined) — 2026-11-30.
+    const data = Buffer.from(row.encryptedToken as string, "base64");
     const decipher = createDecipheriv(
       "aes-256-gcm",
       Buffer.from(keyHex, "hex"),
