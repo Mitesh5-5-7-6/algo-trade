@@ -1,5 +1,7 @@
 import { z } from "zod";
 import {
+  SettlementPriceSchema,
+  PreMarketCheckSchema,
   DataProvenanceSchema,
   EntryMarketContextSchema,
   ExitReasonSchema,
@@ -53,6 +55,8 @@ export const EVENT_NAMES = [
   "BROKER_TOKEN_RESTORED",
   // What to trade for an approved entry (operator decision 2026-11-18).
   "TRADE_CARD",
+  // The morning's pre-market check (PLAN.md 20.11).
+  "PRE_MARKET_CHECK",
 ] as const;
 
 export const EventNameSchema = z.enum(EVENT_NAMES);
@@ -154,7 +158,8 @@ export const EVENT_PAYLOAD_SCHEMAS = {
     symbol: SymbolSchema,
     side: OrderSideSchema,
     qty: QuantitySchema,
-    filledPrice: PriceSchema,
+    /** 0 only for an option that expired worthless (`EXPIRY`, PLAN.md 14.32). */
+    filledPrice: SettlementPriceSchema,
     slippage: z.number().nonnegative(),
     charges: z.number().nonnegative(),
     /**
@@ -304,6 +309,12 @@ export const EVENT_PAYLOAD_SCHEMAS = {
    * placed; nothing in the order path subscribes.
    */
   TRADE_CARD: TradeCardSchema.extend({ mode: TradeModeSchema }),
+  /**
+   * The pre-market check (PLAN.md 20.11): India VIX, the futures' pre-open
+   * gap, the heavyweights and the US overnight, once a trading morning.
+   * Nothing in the order path subscribes.
+   */
+  PRE_MARKET_CHECK: PreMarketCheckSchema.extend({ mode: TradeModeSchema }),
 } as const satisfies Record<EventName, z.ZodTypeAny>;
 
 export type EventPayload<N extends EventName> = z.infer<

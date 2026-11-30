@@ -1065,6 +1065,11 @@ table.data.odds-table td:first-child {
   font-size: 1rem;
 }
 
+/* The pre-market check above the cards (PLAN.md 20.11) */
+.panel.pre-market {
+  margin-bottom: 16px;
+}
+
 /* A card's option Greeks, at the buy and live (PLAN.md 14.29) */
 table.data.greeks-table {
   margin-top: 10px;

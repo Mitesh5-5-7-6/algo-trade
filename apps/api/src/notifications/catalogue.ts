@@ -1,5 +1,5 @@
 import type { EventName, EventPayload } from "@neelkanth/contracts";
-import type { TradeMode } from "@neelkanth/core";
+import { describePreMarketCheck, type TradeMode } from "@neelkanth/core";
 import type { Chat, Notifier, Severity } from "./notifier.js";
 import { formatTradeCard } from "../signals/trade-card-message.js";
 
@@ -157,6 +157,18 @@ export async function subscribeCatalogue(deps: CatalogueDeps): Promise<void> {
   await deps.bus.subscribe("TRADE_CARD", ({ payload }) => {
     const { title, body } = formatTradeCard(payload);
     send("INFO", title, body, "trades");
+  });
+  // The morning's pre-market check (PLAN.md 20.11), to the operations chat.
+  await deps.bus.subscribe("PRE_MARKET_CHECK", ({ payload }) => {
+    send(
+      "INFO",
+      `Pre-market check — ${payload.date}`,
+      [
+        ...describePreMarketCheck(payload),
+        ...payload.notes.map((n) => `Not read: ${n}`),
+        "Signals, not predictions; information, not advice.",
+      ].join("\n"),
+    );
   });
   await deps.bus.subscribe("POSITION_UPDATED", ({ payload }) => {
     if (payload.status !== "CLOSED") return;

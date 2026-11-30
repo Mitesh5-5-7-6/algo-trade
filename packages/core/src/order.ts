@@ -3,6 +3,7 @@ import {
   DataProvenanceSchema,
   EntryMarketContextSchema,
   ExitReasonSchema,
+  SettlementPriceSchema,
 } from "./trade.js";
 import {
   EntityIdSchema,
@@ -83,7 +84,8 @@ export const OrderSchema = z.object({
   brokerOrderId: z.string().optional(),
   slippage: z.number().nonnegative().optional(),
   charges: z.number().nonnegative().optional(),
-  filledPrice: PriceSchema.optional(),
+  /** 0 only for an option that expired worthless (`EXPIRY`, PLAN.md 14.32). */
+  filledPrice: SettlementPriceSchema.optional(),
   filledAt: TimestampSchema.optional(),
   /**
    * Why the broker refused it, in the broker's own words.

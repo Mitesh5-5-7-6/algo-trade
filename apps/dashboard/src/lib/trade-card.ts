@@ -19,6 +19,28 @@ export function bareSymbol(symbol: string): string {
   return symbol.replace(/^[A-Z]+:/, "");
 }
 
+/**
+ * The Phase 14 test subjects (ORB, EMA crossover), as
+ * `apps/api/src/paper/subject.ts` names them. They hold the INDEX itself, a
+ * few units, to test the pipeline against its replay (PHASE_14 design D1) —
+ * never an option — so their prices are index points.
+ */
+export function isTestSubject(strategyId: string): boolean {
+  return strategyId.startsWith("subject_");
+}
+
+/** `NSE:NIFTY50-INDEX` → `NIFTY 50 index`; null for anything that is not an index. */
+export function indexName(symbol: string): string | null {
+  const m = /^[A-Z]+:([A-Z0-9]+)-INDEX$/.exec(symbol);
+  if (m === null) return null;
+  const name = m[1] ?? "";
+  return name === "NIFTY50"
+    ? "NIFTY 50 index"
+    : name === "NIFTYBANK"
+      ? "BANK NIFTY index"
+      : `${name} index`;
+}
+
 /** Where the card's numbers come from, in the operator's words. */
 export function describeBasis(card: TradeCard): string {
   switch (card.basis) {
@@ -190,7 +212,10 @@ export function describeExit(reason: string | null): string {
     case "STRATEGY_EXIT":
       return "Strategy exit";
     case "MANUAL":
+    case "MANUAL_EMERGENCY":
       return "Closed by hand";
+    case "EXPIRY":
+      return "Expired — settled at its value at expiry";
     default:
       return reason ?? "Closed";
   }

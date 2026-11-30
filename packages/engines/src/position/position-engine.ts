@@ -1,4 +1,4 @@
-import type { Position } from "@neelkanth/core";
+import { istDateKey, type Position } from "@neelkanth/core";
 import type { EventPayload } from "@neelkanth/contracts";
 import {
   applyFill,
@@ -156,10 +156,18 @@ export class PositionEngine {
       // Apply the (possibly closing) fill.
       const nextState = applyFill(currentState, fill);
       const prevRealized = currentOpen?.realizedPnl ?? 0;
-      this.recordRealized(
-        payload.strategyId,
-        nextState.realizedPnl - prevRealized,
-      );
+      // An expiry settlement dated to an earlier day — the contract expired
+      // while nothing was running to settle it — is that day's result. The
+      // position keeps it; today's counters, which the daily-loss gate reads,
+      // do not (PLAN.md 14.32): an old loss must not halt today's entries.
+      const countsToday =
+        payload.exitReason !== "EXPIRY" ||
+        istDateKey(payload.filledAt) === istDateKey(this.now());
+      if (countsToday)
+        this.recordRealized(
+          payload.strategyId,
+          nextState.realizedPnl - prevRealized,
+        );
       const nextPosition = this.materialize(currentOpen, nextState, payload);
       this.positions.set(key, nextPosition);
       await this.ports.writePosition(nextPosition);

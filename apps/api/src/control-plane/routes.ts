@@ -22,6 +22,7 @@ import {
   SettingsRepository,
   SignalsRepository,
   TradeCardsRepository,
+  PreMarketChecksRepository,
   StrategiesRepository,
   type GlobalSettings,
 } from "@neelkanth/db";
@@ -32,7 +33,7 @@ import {
   type BackfillReport,
 } from "../jobs/historical-backfill.js";
 import { resolveFnoLimits } from "@neelkanth/engines";
-import { startOfDayIST, type TradeCard } from "@neelkanth/core";
+import { istDateKey, startOfDayIST, type TradeCard } from "@neelkanth/core";
 import { cardLive } from "../signals/card-status.js";
 import { cardGreeks } from "../signals/card-greeks.js";
 import { createStrategyRegistry } from "@neelkanth/strategies";
@@ -299,6 +300,7 @@ export function registerControlPlane(
   const positions = new PositionsRepository(deps.db);
   const signals = new SignalsRepository(deps.db);
   const tradeCards = new TradeCardsRepository(deps.db);
+  const preMarketChecks = new PreMarketChecksRepository(deps.db);
   const riskEvents = new RiskEventsRepository(deps.db);
   const notifications = new NotificationsRepository(deps.db);
   const riskLogs = new RiskLogsRepository(deps.db);
@@ -539,6 +541,12 @@ export function registerControlPlane(
     spotAtCardCache.set(card.signalId, spot);
     return spot;
   }
+  // The morning's pre-market check (PLAN.md 20.11): today's, else the latest
+  // kept, so the page has something to show before 09:13 and on a holiday.
+  app.get("/pre-market", async () => {
+    const today = await preMarketChecks.findByDate(istDateKey(Date.now()));
+    return today ?? (await preMarketChecks.findRecent(1))[0] ?? null;
+  });
   app.get("/risk-events", () => riskEvents.findRecent(LIST_LIMIT));
   app.get("/risk-logs", () => riskLogs.findRecent(LIST_LIMIT));
   // What the operator was told, and what failed to reach them (task 16.6).

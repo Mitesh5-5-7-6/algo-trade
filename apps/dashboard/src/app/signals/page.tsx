@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { describePreMarketCheck } from "@neelkanth/core";
 import { api, ApiError } from "@/lib/api-client";
 import { describeVerdict, pct } from "@/lib/odds";
 import { qk } from "@/lib/query-keys";
@@ -12,6 +13,7 @@ import {
   bareSymbol,
   cardCheckpoints,
   cardTime,
+  isTestSubject,
   describeBasis,
   describeExit,
   price,
@@ -58,6 +60,7 @@ export default function SignalsPage() {
         the price it holds at, the P&amp;L, and how close it is to its stop or
         target. Refreshes every 5 seconds.
       </p>
+      <PreMarketPanel />
       {cards.isError && <p className="login-error">{message(cards.error)}</p>}
       {cards.isPending && <p className="hint">Loading today&apos;s signals…</p>}
       {subjects.length > 0 && (
@@ -93,9 +96,66 @@ export default function SignalsPage() {
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;
 
-/** The Phase 14 test subjects, as `apps/api/src/paper/subject.ts` names them. */
-const isTestSubject = (strategyId: string): boolean =>
-  strategyId.startsWith("subject_");
+/**
+ * The morning's pre-market check (PLAN.md 20.11): the operator's
+ * pre-market-checklist skill, read from FYERS at 09:13 IST. The same lines
+ * the Telegram message carries.
+ */
+function PreMarketPanel() {
+  const check = useQuery({
+    queryKey: qk.preMarket,
+    queryFn: api.preMarket,
+    refetchInterval: 60_000,
+  });
+  if (check.isError)
+    return <p className="hint">Pre-market check: {message(check.error)}</p>;
+  const data = check.data;
+  if (data === undefined) return null;
+  if (data === null)
+    return (
+      <section className="panel pre-market">
+        <p className="panel-title">Pre-market check</p>
+        <p className="hint">
+          None kept yet: the first runs at 09:13 IST on a trading day.
+        </p>
+      </section>
+    );
+  const today =
+    data.date === new Date(Date.now() + 19_800_000).toISOString().slice(0, 10);
+  const tone =
+    data.overall.verdict === "ALIGNED_BULLISH"
+      ? "pos"
+      : data.overall.verdict === "ALIGNED_BEARISH"
+        ? "neg"
+        : "";
+  const lines = describePreMarketCheck(data);
+  const overall = lines.pop();
+  return (
+    <section className="panel pre-market">
+      <p className="panel-title">
+        Pre-market check · {data.date} {cardTime(data.at)} IST
+        {!today && <span className="hint"> (not today's)</span>}
+      </p>
+      <ul className="odds-notes">
+        {lines.map((line) => (
+          <li key={line}>{line}</li>
+        ))}
+      </ul>
+      <p className={tone}>
+        <strong>{overall}</strong>
+      </p>
+      {data.notes.length > 0 && (
+        <p className="hint">Not read: {data.notes.join("; ")}.</p>
+      )}
+      <p className="hint">
+        Signals, not predictions. The gap is the index future's{" "}
+        {data.basis === "PRE_OPEN" ? "pre-open price" : "price at the open"}{" "}
+        against its own previous close (FYERS has no GIFT Nifty); breadth is the
+        index's heavyweights.
+      </p>
+    </section>
+  );
+}
 
 function Card({ card }: { card: LiveTradeCard }) {
   const what =

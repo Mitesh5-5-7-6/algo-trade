@@ -4,6 +4,8 @@ import {
   cardCheckpoints,
   cardTime,
   describeBasis,
+  indexName,
+  isTestSubject,
   price,
   signed,
   thetaCoverPoints,
@@ -209,5 +211,19 @@ describe("the Greeks block's helpers (PLAN.md 14.29)", () => {
     expect(thetaCoverPoints(-14, 0.56)).toBeCloseTo(25, 6);
     expect(thetaCoverPoints(-14, -0.44)).toBeCloseTo(31.818, 2); // a put
     expect(thetaCoverPoints(-2, 0.01)).toBeNull(); // far out of the money
+  });
+});
+
+describe("index holdings on the Positions page (2026-11-30)", () => {
+  it("names an index holding in words, and nothing else", () => {
+    expect(indexName("NSE:NIFTY50-INDEX")).toBe("NIFTY 50 index");
+    expect(indexName("NSE:NIFTYBANK-INDEX")).toBe("BANK NIFTY index");
+    expect(indexName("NSE:FINNIFTY-INDEX")).toBe("FINNIFTY index");
+    expect(indexName("NSE:NIFTY26D0125850CE")).toBeNull();
+  });
+
+  it("knows the Phase 14 test subjects by their id", () => {
+    expect(isTestSubject("subject_orb")).toBe(true);
+    expect(isTestSubject("str_5477ea59")).toBe(false);
   });
 });

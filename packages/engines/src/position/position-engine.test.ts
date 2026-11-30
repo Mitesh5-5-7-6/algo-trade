@@ -211,3 +211,63 @@ describe("PositionEngine moves a live stop (§3.5)", () => {
     expect(h.engine.getPosition("str_1", "NSE:X-EQ")?.stopLoss).toBe(98);
   });
 });
+
+describe("PositionEngine and an expiry settlement (PLAN.md 14.32)", () => {
+  // The engine's clock (5000) is 1 Jan 1970, 05:30 IST.
+  const DAY = 86_400_000;
+
+  it("closes the position at 0 and books the loss on it", async () => {
+    const h = harness();
+    await h.engine.onOrderFilled(filled({ charges: 0 }));
+    await h.engine.onOrderFilled(
+      filled({
+        orderId: "expiry:pos_1",
+        side: "SELL",
+        filledPrice: 0,
+        exitReason: "EXPIRY",
+        charges: 0,
+        filledAt: 2000,
+      }),
+    );
+    const closed = h.written.at(-1);
+    expect(closed?.status).toBe("CLOSED");
+    expect(closed?.realizedPnl).toBe(-1000);
+  });
+
+  it("counts a settlement dated to the same day in today's realized P&L", async () => {
+    const h = harness();
+    await h.engine.onOrderFilled(filled({ charges: 0 }));
+    await h.engine.onOrderFilled(
+      filled({
+        orderId: "x",
+        side: "SELL",
+        filledPrice: 0,
+        exitReason: "EXPIRY",
+        charges: 0,
+        filledAt: 2000,
+      }),
+    );
+    expect(h.engine.realizedPnl()).toBe(-1000);
+    expect(h.engine.realizedPnlForStrategy("str_1")).toBe(-1000);
+  });
+
+  it("leaves an earlier day's settlement out of today's counters, which the daily-loss gate reads", async () => {
+    const h = harness();
+    await h.engine.onOrderFilled(
+      filled({ charges: 0, filledAt: 2000 - 8 * DAY }),
+    );
+    await h.engine.onOrderFilled(
+      filled({
+        orderId: "x",
+        side: "SELL",
+        filledPrice: 0,
+        exitReason: "EXPIRY",
+        charges: 0,
+        filledAt: 2000 - 7 * DAY,
+      }),
+    );
+    expect(h.written.at(-1)?.realizedPnl).toBe(-1000); // the position keeps it
+    expect(h.engine.realizedPnl()).toBe(0); // today does not
+    expect(h.engine.realizedPnlForStrategy("str_1")).toBe(0);
+  });
+});

@@ -7,7 +7,13 @@ import { StepUpDialog } from "@/components/step-up-dialog";
 import { api, isStepUpRequired } from "@/lib/api-client";
 import { useDashboardData } from "@/lib/live";
 import { formatIN, formatSignedINR, formatTimeIST } from "@/lib/format";
-import { age, bareSymbol, price } from "@/lib/trade-card";
+import {
+  age,
+  bareSymbol,
+  indexName,
+  isTestSubject,
+  price,
+} from "@/lib/trade-card";
 
 /** A price older than this, while the market is open, means the feed has lost it. */
 const STALE_MS = 120_000;
@@ -26,7 +32,15 @@ export default function PositionsPage() {
   const { snapshot } = useDashboardData();
   const { strategies } = snapshot;
   const marketOpen = snapshot.status.market.phase === "open";
-  const positions = snapshot.positions as LivePosition[];
+  const all = snapshot.positions as LivePosition[];
+  // The Phase 14 test subjects hold the index itself, not an option: hidden
+  // by default as on the Signals page (14.21), one click to show (2026-11-30:
+  // "63812 is not a price" — it is the BANK NIFTY index, in points).
+  const [showSubjects, setShowSubjects] = useState(false);
+  const subjects = all.filter((p) => isTestSubject(p.strategyId));
+  const positions = all.filter(
+    (p) => showSubjects || !isTestSubject(p.strategyId),
+  );
   const now = useNow();
   const strategyName = (id: string) =>
     strategies.find((s) => s.config.strategyId === id)?.config.name ?? id;
@@ -72,6 +86,24 @@ export default function PositionsPage() {
           </span>
         </div>
       </div>
+      {subjects.length > 0 && (
+        <p className="hint" style={{ marginBottom: 12 }}>
+          <button
+            type="button"
+            className="btn-ghost"
+            onClick={() => {
+              setShowSubjects((v) => !v);
+            }}
+          >
+            {showSubjects
+              ? `Hide the ${String(subjects.length)} test-subject positions`
+              : `Show the ${String(subjects.length)} test-subject positions`}
+          </button>{" "}
+          The Phase 14 test subjects (ORB, EMA crossover) hold the index itself,
+          a few units, to test the system — their prices are index points, not
+          premiums.
+        </p>
+      )}
       <div className="panel">
         {positions.length === 0 ? (
           <p className="hint">No open positions.</p>
@@ -97,9 +129,18 @@ export default function PositionsPage() {
                   marketOpen &&
                   (position.ltpAt === undefined ||
                     now - position.ltpAt > STALE_MS);
+                const index = indexName(position.symbol);
                 return (
                   <tr key={position.positionId}>
-                    <td className="mono">{bareSymbol(position.symbol)}</td>
+                    <td className="mono">
+                      {index ?? bareSymbol(position.symbol)}
+                      {index !== null && (
+                        <div className="hint">
+                          the index itself — prices in points
+                          {isTestSubject(position.strategyId) && " · test"}
+                        </div>
+                      )}
+                    </td>
                     <td>{strategyName(position.strategyId)}</td>
                     <td>
                       <span
@@ -148,7 +189,9 @@ export default function PositionsPage() {
                             setExiting(position);
                           }}
                         >
-                          {position.side === "LONG" ? "Sell now" : "Buy back now"}
+                          {position.side === "LONG"
+                            ? "Sell now"
+                            : "Buy back now"}
                         </button>
                       )}
                     </td>

@@ -692,3 +692,80 @@ describe("FyersBroker built for market data only (Phase 14 D2)", () => {
     vi.unstubAllGlobals();
   });
 });
+
+describe("FyersBroker.getQuotes (PLAN.md 20.11)", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("asks for every symbol in one request and keeps the ones FYERS quoted", async () => {
+    const mockFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () =>
+        Promise.resolve({
+          s: "ok",
+          d: [
+            {
+              n: "NSE:INDIAVIX-INDEX",
+              s: "ok",
+              v: { lp: 13.42, prev_close_price: 13.1, ch: 0.32, chp: 2.44 },
+            },
+            {
+              n: "NSE:NIFTY26DECFUT",
+              s: "ok",
+              v: { lp: 26_090, prev_close_price: 26_000, open_price: 26_085 },
+            },
+            { n: "NSE:NOSUCH-EQ", s: "error", v: { errmsg: "invalid symbol" } },
+          ],
+        }),
+    });
+    vi.stubGlobal("fetch", mockFetch);
+
+    const quotes = await new FyersBroker(deps()).getQuotes([
+      "NSE:INDIAVIX-INDEX",
+      "NSE:NIFTY26DECFUT",
+      "NSE:NOSUCH-EQ",
+    ]);
+
+    expect(mockFetch).toHaveBeenCalledOnce();
+    const [url, options] = mockFetch.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(
+      "https://api-t1.fyers.in/data/quotes?symbols=NSE%3AINDIAVIX-INDEX,NSE%3ANIFTY26DECFUT,NSE%3ANOSUCH-EQ",
+    );
+    expect((options.headers as Record<string, string>)["Authorization"]).toBe(
+      `${APP_ID}:${ACCESS_TOKEN}`,
+    );
+    expect([...quotes.keys()]).toEqual([
+      "NSE:INDIAVIX-INDEX",
+      "NSE:NIFTY26DECFUT",
+    ]);
+    expect(quotes.get("NSE:NIFTY26DECFUT")).toEqual({
+      symbol: "NSE:NIFTY26DECFUT",
+      last: 26_090,
+      prevClose: 26_000,
+      open: 26_085,
+    });
+  });
+
+  it("refuses more than 50 symbols, and throws FYERS's message on a refusal", async () => {
+    const broker = new FyersBroker(deps());
+    await expect(
+      broker.getQuotes(
+        Array.from({ length: 51 }, (_, i) => `NSE:S${String(i)}-EQ`),
+      ),
+    ).rejects.toThrow(/at most 50/);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 429,
+        json: () =>
+          Promise.resolve({ s: "error", message: "request limit reached" }),
+      }),
+    );
+    await expect(broker.getQuotes(["NSE:INDIAVIX-INDEX"])).rejects.toThrow(
+      "FYERS quotes refused (HTTP 429): request limit reached",
+    );
+  });
+});

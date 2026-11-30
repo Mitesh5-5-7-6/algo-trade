@@ -31,8 +31,21 @@ export const ExitReasonSchema = z.enum([
   "SESSION_CLOSE",
   "MANUAL_EMERGENCY",
   "BROKER_RECONCILIATION",
+  /**
+   * An option held past its expiry, settled at its value then — the index's
+   * close against the strike, ₹0 out of the money (PLAN.md 14.32). Nothing
+   * can trade an expired contract, so no order reaches a broker for it.
+   */
+  "EXPIRY",
 ]);
 export type ExitReason = z.infer<typeof ExitReasonSchema>;
+
+/**
+ * A fill or exit price: positive — except an option that expired worthless,
+ * which settles at exactly 0 (PLAN.md 14.32). Inventing a tick instead would
+ * book a loss that did not happen.
+ */
+export const SettlementPriceSchema = z.number().nonnegative().finite();
 
 /**
  * The bar an entry decision was made on (design §2, drift 1).
@@ -166,7 +179,8 @@ export const TradeSchema = z.object({
   exitOrderId: EntityIdSchema.optional(),
   exitSignalId: EntityIdSchema.optional(),
   exitTime: TimestampSchema.optional(),
-  exitPrice: PriceSchema.optional(),
+  /** 0 only for an option that expired worthless (`EXPIRY`). */
+  exitPrice: SettlementPriceSchema.optional(),
   exitReason: ExitReasonSchema.optional(),
 
   /**

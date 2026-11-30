@@ -13,10 +13,12 @@ import {
   type MongoProbe,
 } from "../test-support/infra.js";
 import {
+  istDateKey,
   optionPrice,
   startOfDayIST,
   yearsToExpiry,
   type CardGreeks,
+  type PreMarketCheck,
   type Position,
   type RiskLimits,
   type SessionContext,
@@ -31,6 +33,7 @@ import {
   SignalsRepository,
   StrategiesRepository,
   TradeCardsRepository,
+  PreMarketChecksRepository,
   type MongoConnection,
 } from "@neelkanth/db";
 import { createLogger } from "@neelkanth/logger";
@@ -522,6 +525,36 @@ describe("GET /trade-cards Greeks (PLAN.md 14.29)", () => {
     expect(served?.greeks?.note).toContain(
       "no IV could be read from the buy price",
     );
+  });
+});
+
+describe("GET /pre-market (PLAN.md 20.11)", () => {
+  it("serves today's check, else the latest kept, else null", async () => {
+    makeApp();
+    await connection.db.collection("pre_market_checks").deleteMany({});
+    const none = await app.inject({ method: "GET", url: "/pre-market" });
+    expect(none.statusCode).toBe(200);
+    expect(none.json()).toBeNull();
+
+    const check = (date: string): PreMarketCheck => ({
+      date,
+      at: Date.now(),
+      basis: "PRE_OPEN",
+      us: null,
+      vix: { level: 13.2, changePct: -1, verdict: "LOWER_VOLATILITY" },
+      gaps: [],
+      breadth: [],
+      overall: { bullish: 0, bearish: 0, verdict: "TOO_FEW" },
+      notes: [],
+    });
+    const repo = new PreMarketChecksRepository(connection.db);
+    await repo.save(check("2026-01-02"));
+    const older = await app.inject({ method: "GET", url: "/pre-market" });
+    expect(older.json<PreMarketCheck>().date).toBe("2026-01-02");
+
+    await repo.save(check(istDateKey(Date.now())));
+    const today = await app.inject({ method: "GET", url: "/pre-market" });
+    expect(today.json<PreMarketCheck>().date).toBe(istDateKey(Date.now()));
   });
 });
 

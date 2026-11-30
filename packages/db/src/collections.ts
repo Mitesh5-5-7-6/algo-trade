@@ -52,6 +52,8 @@ export const COLLECTIONS = {
   signalContexts: "signal_contexts",
   /** Lessons the operator applied to paper (PLAN.md 14.28) — PAPER database. */
   appliedLessons: "applied_lessons",
+  /** The pre-market check, one per trading day (PLAN.md 20.11) — PAPER database. */
+  preMarketChecks: "pre_market_checks",
   /** Lessons the judge tested, with their evidence (PLAN.md 14.27) — RESEARCH database. */
   lessons: "lessons",
   notifications: "notifications",

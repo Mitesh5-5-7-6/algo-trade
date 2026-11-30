@@ -355,6 +355,7 @@ export async function bootstrap(
   }
 
   // --- Runtime (plan/05 §3) ---
+  const quoteSource = fyersBroker;
   const runtime = await startEngineRuntime({
     redis,
     mongo,
@@ -363,6 +364,10 @@ export async function bootstrap(
     ...(paperOrderMonitor === undefined ? {} : { paperOrderMonitor }),
     mode: config.BROKER_MODE,
     liveState,
+    // The pre-market check's one FYERS quotes call a morning (PLAN.md 20.11).
+    ...(quoteSource === null
+      ? {}
+      : { readQuotes: (symbols) => quoteSource.getQuotes(symbols) }),
     // A trade card's odds (2026-11-18), from the research service the
     // dashboard's Time Machine uses — never computed in this process (D16).
     ...(config.RESEARCH_API_URL === undefined ||
