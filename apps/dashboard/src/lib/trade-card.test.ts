@@ -6,9 +6,11 @@ import {
   describeBasis,
   indexName,
   isTestSubject,
+  rupeeLevels,
   price,
   signed,
   thetaCoverPoints,
+  type CardLive,
   type TradeCard,
 } from "./trade-card";
 
@@ -225,5 +227,96 @@ describe("index holdings on the Positions page (2026-11-30)", () => {
   it("knows the Phase 14 test subjects by their id", () => {
     expect(isTestSubject("subject_orb")).toBe(true);
     expect(isTestSubject("str_5477ea59")).toBe(false);
+  });
+});
+
+describe("the card's levels in rupees (PLAN.md 14.34)", () => {
+  // The 1 Dec NIFTY 26000 PE: bought 248.52 × 65, stop 204.23, target 351.52.
+  const pe = (live?: CardLive) => ({
+    ...card({
+      strategyName: "NIFTY Index Option Momentum",
+      basis: "OPTION_STRATEGY",
+      underlying: "NSE:NIFTY50-INDEX",
+      direction: "BEARISH",
+      contract: "NSE:NIFTY26D0826000PE",
+      optionType: "PE",
+      strike: 26_000,
+      lotSize: 65,
+      entry: 247.55,
+      stopLoss: 204.23,
+      target: 351.52,
+      estimated: false,
+      assumedDelta: null,
+      index: null,
+    }),
+    ...(live === undefined ? {} : { live }),
+  });
+  const open: CardLive = {
+    state: "OPEN",
+    symbol: "NSE:NIFTY26D0826000PE",
+    qty: 65,
+    avgEntryPrice: 248.52,
+    ltp: 260,
+    ltpAt: 1,
+    unrealizedPnl: 746,
+    stopLoss: 204.23,
+    target: 351.52,
+    stale: false,
+  };
+
+  it("gives the held position's rupees at each level, the stop a loss", () => {
+    const r = rupeeLevels(pe(open));
+    expect(r?.basis).toBe("POSITION");
+    expect(r?.units).toBe(65);
+    expect(r?.t1).toBeCloseTo(((351.52 - 248.52) / 3) * 65, 6); // +₹2,231.67
+    expect(r?.t3).toBeCloseTo(103 * 65, 6); // +₹6,695
+    expect(r?.stop).toBeCloseTo((204.23 - 248.52) * 65, 6); // −₹2,878.85
+    expect(r?.sl1).toBeCloseTo(
+      r?.stop === null || r?.stop === undefined ? 0 : r.stop / 3,
+      6,
+    );
+    expect(r?.estimated).toBe(false);
+  });
+
+  it("before a fill, one lot at the card's own prices", () => {
+    const r = rupeeLevels(pe());
+    expect(r?.basis).toBe("LOT");
+    expect(r?.t3).toBeCloseTo((351.52 - 247.55) * 65, 6);
+  });
+
+  it("shows a moved stop as the profit it now locks", () => {
+    const r = rupeeLevels(pe({ ...open, stopLoss: 252 }));
+    expect(r?.stop).toBeCloseTo((252 - 248.52) * 65, 6);
+    expect(r?.sl1).toBeNull();
+  });
+
+  it("an index strategy holding the index: its option estimates, a lot", () => {
+    const indexCard = {
+      ...card(),
+      live: {
+        state: "OPEN",
+        symbol: "NSE:NIFTYBANK-INDEX",
+        qty: 1,
+        avgEntryPrice: 62_100,
+        ltp: 62_150,
+        ltpAt: 1,
+        unrealizedPnl: 50,
+        stopLoss: 62_000,
+        target: 62_300,
+        stale: false,
+      } satisfies CardLive,
+    };
+    const r = rupeeLevels(indexCard);
+    expect(r).toMatchObject({ units: 30, basis: "LOT", estimated: true });
+    expect(r?.t3).toBeCloseTo(100 * 30, 6);
+    expect(r?.stop).toBeCloseTo(-50 * 30, 6);
+  });
+
+  it("nothing for a card with no lot — a stock traded as itself", () => {
+    expect(
+      rupeeLevels(
+        card({ basis: "DIRECT", lotSize: null, contract: "NSE:SBIN-EQ" }),
+      ),
+    ).toBeNull();
   });
 });

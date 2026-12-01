@@ -17,6 +17,7 @@ import {
   describeBasis,
   describeExit,
   price,
+  rupeeLevels,
   signed,
   thetaCoverPoints,
   type CardGreeks,
@@ -95,6 +96,8 @@ export default function SignalsPage() {
 }
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;
+/** Whole rupees, signed: "+₹2,232", "−₹2,879". */
+const inr = (n: number): string => formatSignedINR(Math.round(n));
 
 /**
  * The morning's pre-market check (PLAN.md 20.11): the operator's
@@ -163,6 +166,7 @@ function Card({ card }: { card: LiveTradeCard }) {
       ? bareSymbol(card.underlying)
       : bareSymbol(card.contract);
   const checkpoints = cardCheckpoints(card);
+  const rupees = rupeeLevels(card);
   return (
     <section className="panel trade-card">
       <div className="trade-card-head">
@@ -237,6 +241,33 @@ function Card({ card }: { card: LiveTradeCard }) {
                 {price(round2(checkpoints.sl1))} ·{" "}
                 {price(round2(checkpoints.sl2))} ·{" "}
                 {price(round2(checkpoints.stop ?? 0))}
+              </td>
+            </tr>
+          )}
+          {rupees !== null && (
+            <tr>
+              <td>
+                In rupees
+                <div className="hint">
+                  {rupees.basis === "POSITION"
+                    ? `your ${String(rupees.units)} units`
+                    : `1 lot (${String(rupees.units)})`}
+                </div>
+              </td>
+              <td className="num mono">
+                T1 {inr(rupees.t1)} · T2 {inr(rupees.t2)} · T3 {inr(rupees.t3)}
+                {rupees.stop !== null && (
+                  <div className={rupees.stop < 0 ? "neg" : "pos"}>
+                    {rupees.sl1 !== null && rupees.sl2 !== null
+                      ? `SL1 ${inr(rupees.sl1)} · SL2 ${inr(rupees.sl2)} · stop ${inr(rupees.stop)}`
+                      : `stop ${inr(rupees.stop)}`}
+                  </div>
+                )}
+                <div className="hint">
+                  before charges
+                  {rupees.estimated &&
+                    "; estimated from the index levels at an assumed delta"}
+                </div>
               </td>
             </tr>
           )}

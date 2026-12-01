@@ -168,6 +168,79 @@ export function cardCheckpoints(card: LiveTradeCard): CardCheckpoints | null {
   };
 }
 
+/**
+ * The card's levels in rupees (PLAN.md 14.34, operator request 2026-12-01):
+ * what reaching each one makes or loses, before charges — for the position
+ * held, or one lot before a fill. Only on the option itself: rupees of an
+ * index level mean nothing to an option buyer.
+ */
+export interface RupeeLevels {
+  /** Units the rupees are for. */
+  units: number;
+  /** POSITION: the quantity paper holds now; LOT: one lot, before a fill. */
+  basis: "POSITION" | "LOT";
+  /** Worked from premium levels estimated off the index (an index strategy's card). */
+  estimated: boolean;
+  t1: number;
+  t2: number;
+  t3: number;
+  sl1: number | null;
+  sl2: number | null;
+  /** The stop now — a profit once it has moved past the buy price. */
+  stop: number | null;
+}
+
+export function rupeeLevels(card: LiveTradeCard): RupeeLevels | null {
+  const checkpoints = cardCheckpoints(card);
+  const live = card.live?.state === "OPEN" ? card.live : null;
+  const held = live !== null && live.symbol === card.contract ? live : null;
+  if (
+    checkpoints !== null &&
+    card.contract !== null &&
+    checkpoints.on === card.contract
+  ) {
+    const entry = held?.avgEntryPrice ?? card.entry;
+    const units = held?.qty ?? card.lotSize;
+    if (entry === null || units === null) return null;
+    const rs = (level: number | null): number | null =>
+      level === null ? null : (level - entry) * units;
+    return {
+      units,
+      basis: held === null ? "LOT" : "POSITION",
+      estimated: card.estimated,
+      t1: (checkpoints.t1 - entry) * units,
+      t2: (checkpoints.t2 - entry) * units,
+      t3: (checkpoints.t3 - entry) * units,
+      sl1: rs(checkpoints.sl1),
+      sl2: rs(checkpoints.sl2),
+      stop: rs(checkpoints.stop),
+    };
+  }
+  // An index strategy holding the index: its card's premium estimates, a lot.
+  if (
+    card.basis !== "INDEX_SUGGESTED" ||
+    card.entry === null ||
+    card.target === null ||
+    card.lotSize === null
+  )
+    return null;
+  const lot = card.lotSize;
+  const part = ((card.target - card.entry) * lot) / 3;
+  const stop =
+    card.stopLoss === null ? null : (card.stopLoss - card.entry) * lot;
+  return {
+    units: lot,
+    basis: "LOT",
+    estimated: true,
+    t1: part,
+    t2: 2 * part,
+    t3: 3 * part,
+    sl1: stop === null ? null : stop / 3,
+    sl2: stop === null ? null : (2 * stop) / 3,
+    stop,
+  };
+}
+
 /** How long ago a price arrived, in the fewest words: "5s", "3m", "22h". */
 export function age(ts: number | null | undefined, now: number): string {
   if (ts === null || ts === undefined) return "no price yet";
