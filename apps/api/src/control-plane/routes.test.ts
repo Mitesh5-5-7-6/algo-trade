@@ -34,6 +34,7 @@ import {
   StrategiesRepository,
   TradeCardsRepository,
   PreMarketChecksRepository,
+  CandlesRepository,
   type MongoConnection,
 } from "@neelkanth/db";
 import { createLogger } from "@neelkanth/logger";
@@ -555,6 +556,65 @@ describe("GET /pre-market (PLAN.md 20.11)", () => {
     await repo.save(check(istDateKey(Date.now())));
     const today = await app.inject({ method: "GET", url: "/pre-market" });
     expect(today.json<PreMarketCheck>().date).toBe(istDateKey(Date.now()));
+  });
+});
+
+describe("GET /chart (PLAN.md 14.36)", () => {
+  it("serves the latest session's 5m bars with the levels drawn over them", async () => {
+    makeApp();
+    const repo = new CandlesRepository(connection.db);
+    // Two sessions, the most recent first two days ago — well inside the 40-day read.
+    const day = (daysAgo: number) =>
+      startOfDayIST(Date.now() - daysAgo * 86_400_000);
+    for (const [daysAgo, base] of [
+      [3, 25_900],
+      [2, 26_000],
+    ] as const)
+      for (let i = 0; i < 12; i += 1) {
+        const ts = day(daysAgo) + (9 * 60 + 15) * 60_000 + i * 300_000;
+        const o = base + i;
+        await repo.upsert({
+          symbol: "NSE:NIFTY50-INDEX",
+          interval: "5m",
+          ts,
+          open: o,
+          high: o + 8,
+          low: o - 8,
+          close: o + 2,
+          volume: 0,
+          source: "LIVE_TICK",
+        });
+      }
+
+    const response = await app.inject({
+      method: "GET",
+      url: "/chart?symbol=NSE:NIFTY50-INDEX",
+    });
+
+    expect(response.statusCode).toBe(200);
+    const body = response.json<{
+      date: string;
+      bars: unknown[];
+      levels: Array<{ label: string }>;
+      zones: Array<{ family: string }>;
+    }>();
+    expect(body.bars).toHaveLength(12);
+    expect(body.levels.map((l) => l.label)).toEqual(
+      expect.arrayContaining(["PDH", "PDL", "PDC", "P", "Open", "IB high"]),
+    );
+    expect(body.zones.map((z) => z.family)).toEqual([
+      "CPR",
+      "OPENING_RANGE_15",
+    ]);
+  });
+
+  it("refuses a symbol that is not an exchange-prefixed one", async () => {
+    makeApp();
+    const response = await app.inject({
+      method: "GET",
+      url: "/chart?symbol=nifty",
+    });
+    expect(response.statusCode).toBe(400);
   });
 });
 

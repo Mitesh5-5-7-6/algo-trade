@@ -1,5 +1,6 @@
 import type {
   AppliedLesson,
+  ChartAnalysis,
   Lesson,
   Order,
   Position,
@@ -333,6 +334,9 @@ export const api = {
   tradeCards: () => apiFetch<LiveTradeCard[]>("/trade-cards"),
   /** The morning's pre-market check, or the latest kept (PLAN.md 20.11). */
   preMarket: () => apiFetch<PreMarketCheck | null>("/pre-market"),
+  /** A symbol's latest 5m session and what is drawn over it (PLAN.md 14.36). */
+  chart: (symbol: string) =>
+    apiFetch<ChartAnalysis>(`/chart?symbol=${encodeURIComponent(symbol)}`),
   /** The daily bars the scan can judge on, per symbol. */
   scanCoverage: () => apiFetch<ScanCoverage[]>("/research/scan/coverage"),
   /** The pre-open F&O scan for one trading day. A few seconds. */

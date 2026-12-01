@@ -8,6 +8,7 @@ const TABS = [
   { href: "/strategies", label: "Strategies" },
   { href: "/positions", label: "Positions" },
   { href: "/signals", label: "Signals" },
+  { href: "/charts", label: "Charts" },
   { href: "/orders", label: "Orders" },
   { href: "/pnl", label: "P&L" },
   { href: "/time-machine", label: "Time Machine" },
