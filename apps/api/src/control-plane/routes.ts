@@ -36,6 +36,11 @@ import { resolveFnoLimits } from "@neelkanth/engines";
 import { istDateKey, startOfDayIST, type TradeCard } from "@neelkanth/core";
 import { cardLive } from "../signals/card-status.js";
 import { cardGreeks } from "../signals/card-greeks.js";
+import {
+  chartAnalysis,
+  chartSessions,
+  type ChartAnalysis,
+} from "../charts/chart-analysis.js";
 import { createStrategyRegistry } from "@neelkanth/strategies";
 import type { ApiServer } from "../server.js";
 import { NotFoundError, ValidationError } from "../errors.js";
@@ -73,6 +78,10 @@ function parse<T>(schema: ZodType<T>, data: unknown): T {
 }
 
 const IdParams = z.object({ id: z.string().min(1) });
+/** The live chart's symbol (PLAN.md 14.36): an exchange-prefixed FYERS symbol. */
+const ChartQuery = z.object({
+  symbol: z.string().regex(/^[A-Z]+:[A-Z0-9&_-]+$/),
+});
 const DateRangeQuery = z.object({
   from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -546,6 +555,31 @@ export function registerControlPlane(
   app.get("/pre-market", async () => {
     const today = await preMarketChecks.findByDate(istDateKey(Date.now()));
     return today ?? (await preMarketChecks.findRecent(1))[0] ?? null;
+  });
+  // The live chart (PLAN.md 14.36): a symbol's latest 5m session, with the
+  // 14.35 levels, lines, areas and patterns over it. Recomputed only when a
+  // new bar has closed; the dashboard streams the forming bar itself.
+  const chartCache = new Map<string, ChartAnalysis>();
+  app.get("/chart", async (request) => {
+    const { symbol } = parse(ChartQuery, request.query);
+    const now = Date.now();
+    const bars = await candles.findRange(
+      symbol,
+      "5m",
+      now - 40 * 86_400_000,
+      now + 1,
+    );
+    const key = `${symbol}|${String(bars.length)}|${String(bars.at(-1)?.ts ?? 0)}`;
+    const cached = chartCache.get(key);
+    if (cached !== undefined) return cached;
+    const analysis = chartAnalysis(
+      symbol,
+      chartSessions(bars),
+      /-INDEX$/.test(symbol),
+    );
+    if (chartCache.size > 50) chartCache.clear();
+    chartCache.set(key, analysis);
+    return analysis;
   });
   app.get("/risk-events", () => riskEvents.findRecent(LIST_LIMIT));
   app.get("/risk-logs", () => riskLogs.findRecent(LIST_LIMIT));

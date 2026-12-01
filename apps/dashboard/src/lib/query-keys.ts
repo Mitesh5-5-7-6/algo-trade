@@ -23,6 +23,7 @@ export const qk = {
   scanCoverage: ["research", "scan", "coverage"] as const,
   tradeCards: ["trade-cards"] as const,
   preMarket: ["pre-market"] as const,
+  chart: (symbol: string) => ["chart", symbol] as const,
   lessons: ["lessons"] as const,
 };
 

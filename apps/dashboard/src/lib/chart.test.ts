@@ -1,0 +1,97 @@
+import { describe, expect, it } from "vitest";
+import {
+  CHART_GROUPS,
+  chartTime,
+  familyOn,
+  isPattern,
+  mergeTick,
+  optionToChart,
+  verdictsFor,
+} from "./chart";
+
+const T = Date.UTC(2026, 11, 1, 4, 0); // 09:30 IST, a 5m boundary
+
+describe("the live charts' helpers (PLAN.md 14.36)", () => {
+  it("shifts time so the axis reads IST", () => {
+    expect(chartTime(T)).toBe(T / 1000 + 19_800);
+  });
+
+  it("builds the forming bar from ticks and starts a new one each 5 minutes", () => {
+    let bar = mergeTick(null, { ltp: 100, ts: T + 1_000 }, T - 300_000);
+    expect(bar).toEqual({ ts: T, open: 100, high: 100, low: 100, close: 100 });
+    bar = mergeTick(bar, { ltp: 103, ts: T + 60_000 }, T - 300_000);
+    bar = mergeTick(bar, { ltp: 98, ts: T + 120_000 }, T - 300_000);
+    expect(bar).toEqual({ ts: T, open: 100, high: 103, low: 98, close: 98 });
+    const next = mergeTick(bar, { ltp: 99, ts: T + 300_000 }, T - 300_000);
+    expect(next).toEqual({
+      ts: T + 300_000,
+      open: 99,
+      high: 99,
+      low: 99,
+      close: 99,
+    });
+  });
+
+  it("ignores a tick inside a bar already closed and stored", () => {
+    expect(mergeTick(null, { ltp: 100, ts: T + 1_000 }, T)).toBeNull();
+  });
+
+  it("switches families on and off by their group, patterns together", () => {
+    const on = new Set(["prevDay", "patterns"]);
+    expect(familyOn("PREV_DAY", on)).toBe(true);
+    expect(familyOn("CAMARILLA", on)).toBe(false);
+    expect(familyOn("HAMMER candle", on)).toBe(true);
+    expect(isPattern("EMA9 x EMA21 cross")).toBe(true);
+    expect(isPattern("SWING_LEVELS")).toBe(false);
+  });
+
+  it("labels every group with what the backtest found", () => {
+    for (const group of CHART_GROUPS)
+      expect(verdictsFor(group).length).toBeGreaterThan(0);
+    const group = CHART_GROUPS.find((g) => g.id === "pivots");
+    if (group === undefined) throw new Error("no pivots group");
+    const pivots = verdictsFor(group);
+    expect(pivots.some((v) => v.family === "CPR width")).toBe(true);
+  });
+
+  it("charts the open option first, else today's newest option card", () => {
+    expect(
+      optionToChart(
+        [
+          { symbol: "NSE:NIFTY50-INDEX", openedAt: 3 },
+          { symbol: "NSE:NIFTY26D0826000PE", openedAt: 2 },
+        ],
+        [
+          {
+            contract: "NSE:NIFTY26D0825900CE",
+            ts: 5,
+            basis: "OPTION_STRATEGY",
+          },
+        ],
+      ),
+    ).toBe("NSE:NIFTY26D0826000PE");
+    expect(
+      optionToChart(
+        [],
+        [
+          {
+            contract: "NSE:NIFTY26D0825900CE",
+            ts: 5,
+            basis: "OPTION_STRATEGY",
+          },
+          {
+            contract: "NSE:NIFTY26D0826000PE",
+            ts: 9,
+            basis: "OPTION_STRATEGY",
+          },
+          {
+            contract: "NSE:BANKNIFTY26DEC64000CE",
+            ts: 12,
+            basis: "INDEX_SUGGESTED",
+          },
+        ],
+      ),
+    ).toBe("NSE:NIFTY26D0826000PE");
+    expect(optionToChart([], [])).toBeNull();
+  });
+});

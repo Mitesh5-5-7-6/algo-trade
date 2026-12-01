@@ -15,6 +15,7 @@
     "@neelkanth/core": "workspace:*",
     "@neelkanth/strategies": "workspace:*",
     "@tanstack/react-query": "^5.64.0",
+    "lightweight-charts": "5.2.1",
     "next": "^15.1.4",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

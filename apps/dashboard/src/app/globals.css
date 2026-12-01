@@ -1065,6 +1065,33 @@ table.data.odds-table td:first-child {
   font-size: 1rem;
 }
 
+/* Live charts (PLAN.md 14.36) */
+.chart-box {
+  width: 100%;
+  margin: 4px 0 8px;
+}
+.chart-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.chart-toggles .chip {
+  cursor: pointer;
+  border: 1px solid var(--border);
+}
+.chart-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  margin-right: 6px;
+  vertical-align: middle;
+}
+.chart-legend-group + .chart-legend-group {
+  margin-top: 10px;
+}
+
 /* The pre-market check above the cards (PLAN.md 20.11) */
 .panel.pre-market {
   margin-bottom: 16px;
