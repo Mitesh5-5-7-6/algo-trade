@@ -160,14 +160,57 @@ export class PaperBroker implements Broker {
     });
   }
 
-  /** Process pending paper LIMIT orders against a normalized market tick. */
+  /**
+   * The book's pending LIMIT orders, read ONCE per process (PLAN.md 14.38) —
+   * orders an earlier lifetime left PENDING. After that, memory is the
+   * record: `execute` adds to it, fills, cancels and expiry take from it.
+   */
+  private hydrated: Promise<void> | null = null;
+
+  private hydratePending(): Promise<void> {
+    this.hydrated ??= (async () => {
+      for (const entry of (await this.deps.book?.findPending()) ?? []) {
+        if (entry.type !== "LIMIT" || entry.price === undefined) continue;
+        if (this.pending.has(entry.clientOrderId)) continue;
+        this.pending.set(entry.clientOrderId, {
+          clientOrderId: entry.clientOrderId,
+          symbol: entry.symbol,
+          side: entry.side,
+          qty: entry.qty,
+          type: "LIMIT",
+          price: entry.price,
+          brokerOrderId: entry.brokerOrderId ?? entry.clientOrderId,
+        });
+      }
+    })().catch((error: unknown) => {
+      this.hydrated = null; // the next tick tries again
+      throw error;
+    });
+    return this.hydrated;
+  }
+
+  /**
+   * Process pending paper LIMIT orders against a normalized market tick.
+   *
+   * Answered from memory (PLAN.md 14.38). It used to read the book from the
+   * database on EVERY tick, one tick at a time: at tens of ticks a second the
+   * queue grew faster than the reads answered, every waiting tick held on to
+   * memory, and the API climbed ~2 MB a minute from the open until the process
+   * died — every ~75 minutes, every session (Render metrics, 2026-12-02). A
+   * tick for a symbol with nothing pending — almost every tick — now returns
+   * at once, queueing nothing.
+   */
   async onMarketTick(tick: {
     symbol: string;
     ltp: number;
     ts: number;
   }): Promise<void> {
+    await this.hydratePending();
+    const watched = (): Array<BrokerOrderRequest & { brokerOrderId: string }> =>
+      [...this.pending.values()].filter((o) => o.symbol === tick.symbol);
+    if (watched().length === 0) return;
     await this.serializePendingWork(async () => {
-      for (const order of await this.pendingOrders(tick.symbol)) {
+      for (const order of watched()) {
         if (
           order.symbol !== tick.symbol ||
           order.price === undefined ||
