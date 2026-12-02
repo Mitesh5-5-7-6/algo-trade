@@ -358,3 +358,53 @@ describe("the paper broker's book (Phase 14 D3)", () => {
     });
   });
 });
+
+describe("the paper broker on a busy feed (PLAN.md 14.38)", () => {
+  it("reads the book once, not on every tick, and queues nothing when nothing is pending", async () => {
+    const book = memoryBook();
+    let reads = 0;
+    const counting: PaperBook = {
+      ...book,
+      findPending: async (symbol) => {
+        reads += 1;
+        // A database round trip: slower than ticks arrive.
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return book.findPending(symbol);
+      },
+    };
+    const b = broker({ book: counting });
+    // 500 ticks arriving together, as a busy feed delivers them.
+    await Promise.all(
+      Array.from({ length: 500 }, (_, i) =>
+        b.onMarketTick({
+          symbol: "NSE:RELIANCE-EQ",
+          ltp: 100 + (i % 3),
+          ts: 1_700_000_000_000 + i,
+        }),
+      ),
+    );
+    expect(reads).toBe(1);
+  });
+
+  it("still fills a LIMIT placed after the book was read", async () => {
+    const book = memoryBook();
+    const b = broker({ book });
+    await b.onMarketTick({
+      symbol: "NSE:RELIANCE-EQ",
+      ltp: 100,
+      ts: 1_700_000_000_000,
+    });
+    await b.execute(
+      order({ clientOrderId: "late_limit", type: "LIMIT", price: 99 }),
+    );
+    await b.onMarketTick({
+      symbol: "NSE:RELIANCE-EQ",
+      ltp: 98.5,
+      ts: 1_700_000_000_100,
+    });
+    expect(book.entries.get("late_limit")).toMatchObject({
+      status: "FILLED",
+      filledPrice: 99,
+    });
+  });
+});
