@@ -28,4 +28,5 @@ export * from "./pre-market.js";
 export * from "./chart-levels.js";
 export * from "./chart-patterns.js";
 export * from "./chart-pattern-verdicts.js";
+export * from "./loss-guards.js";
 export * from "./chart-verdicts.js";

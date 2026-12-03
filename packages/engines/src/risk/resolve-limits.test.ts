@@ -38,4 +38,13 @@ describe("resolveLimits (plan/14 §4 — override may only be stricter)", () => 
     expect(resolved.maxOpenPositions).toBe(2);
     expect(resolved.maxCapitalPerTrade).toBe(global.maxCapitalPerTrade);
   });
+
+  it("carries the loss guards through an override (PLAN.md 14.42)", () => {
+    const resolved = resolveLimits(
+      { ...global, maxLossStreak: 2, maxWeeklyLoss: 9000 },
+      { maxOpenPositions: 2 },
+    );
+    expect(resolved.maxLossStreak).toBe(2);
+    expect(resolved.maxWeeklyLoss).toBe(9000);
+  });
 });

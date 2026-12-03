@@ -73,10 +73,13 @@ import {
 import {
   ALL_HEAVYWEIGHTS,
   CheckpointOddsTableSchema,
+  closedTradeResults,
   istDateKey,
   optionTypeForSide,
   pivotLevels,
+  recentLosses,
   startOfDayIST,
+  startOfWeekIST,
   type CheckpointOddsTable,
   type PivotLevels,
 } from "@neelkanth/core";
@@ -747,6 +750,14 @@ export async function startEngineRuntime(deps: {
           istDateKey(Date.now()),
         ),
       ),
+    // Skill 4's guards (PLAN.md 14.42): today's losing streak and the
+    // week's loss, from the trades closed since Monday — the record the
+    // replay harness keeps too. A failed read rejects, and the engine blocks.
+    readRecentLosses: async () => {
+      const now = Date.now();
+      const closed = await trades.findClosedSince(startOfWeekIST(now));
+      return recentLosses(closedTradeResults(closed), now);
+    },
     readOpenPositionCount: () =>
       Promise.resolve(positionEngine.getOpenPositions().length),
     readPosition: (strategyId, symbol) =>

@@ -21,7 +21,23 @@ import type { PortfolioSnapshot } from "./ports.js";
  * quantity would be sized differently for the same inputs;
  * `sizing-version.test.ts` pins each version's outputs.
  */
-export const SIZING_MODEL_VERSION = "1";
+export const SIZING_MODEL_VERSION = "2";
+
+/**
+ * The risk budget: `riskPerTrade × capital`, held to the loss room when one
+ * is given (PLAN.md 14.42, sizing model 2) — what the day's and the week's
+ * loss limits have left, so no stop can carry the account past either.
+ */
+function budgetWithin(
+  riskPerTrade: number,
+  capital: number,
+  lossRoom: number | undefined,
+): { riskBudget: number; lossRoomBinds: boolean } {
+  const budget = riskPerTrade * capital;
+  if (lossRoom === undefined || lossRoom >= budget)
+    return { riskBudget: budget, lossRoomBinds: false };
+  return { riskBudget: Math.max(0, lossRoom), lossRoomBinds: true };
+}
 
 export interface FnoLimits {
   riskPerTrade: number;
@@ -81,6 +97,8 @@ export interface FnoSizingInput {
   opensNewPosition: boolean;
   /** The strategy's own ceiling, in CONTRACTS, or undefined. */
   qtyProposal?: number;
+  /** The most the trade may lose at its stop under the loss limits (PLAN.md 14.42). */
+  lossRoom?: number;
 }
 
 /**
@@ -130,6 +148,8 @@ export interface FnoSizingResult {
   readonly riskPerLot: number;
   readonly capitalPerLot: number;
   readonly riskBudget: number;
+  /** True when the loss limits' room, not `riskPerTrade`, set the budget. */
+  readonly lossRoomBinds: boolean;
   readonly lotsByRisk: number;
   readonly lotsByCapital: number;
   readonly lotsByExposure: number;
@@ -184,7 +204,11 @@ export function sizeFno(input: FnoSizingInput): FnoSizingResult {
     entryPrice,
     lotSize,
   );
-  const riskBudget = limits.riskPerTrade * portfolio.allocatedCapital;
+  const { riskBudget, lossRoomBinds } = budgetWithin(
+    limits.riskPerTrade,
+    portfolio.allocatedCapital,
+    input.lossRoom,
+  );
 
   const base = {
     kind: "FNO",
@@ -198,6 +222,7 @@ export function sizeFno(input: FnoSizingInput): FnoSizingResult {
     riskPerLot,
     capitalPerLot,
     riskBudget,
+    lossRoomBinds,
   } as const;
 
   const blocked = (
@@ -291,6 +316,7 @@ export function sizeFno(input: FnoSizingInput): FnoSizingResult {
         lotsByProposal,
         riskPerLot,
         riskBudget,
+        lossRoomBinds,
         capitalPerLot,
         capitalCeiling,
         exposureBudget,
@@ -315,6 +341,7 @@ interface ShortfallInput {
   lotsByProposal: number | null;
   riskPerLot: number;
   riskBudget: number;
+  lossRoomBinds: boolean;
   capitalPerLot: number;
   capitalCeiling: number;
   exposureBudget: number;
@@ -330,6 +357,12 @@ interface ShortfallInput {
  */
 function describeShortfall(input: ShortfallInput): string {
   const money = (value: number): string => `₹${Math.round(value).toString()}`;
+  if (input.lotsByRisk < 1 && input.lossRoomBinds) {
+    return (
+      `one lot risks ${money(input.riskPerLot)} but only ` +
+      `${money(input.riskBudget)} of the loss limit is left — ONE LOT EXCEEDS RISK BUDGET`
+    );
+  }
   if (input.lotsByRisk < 1) {
     return (
       `one lot risks ${money(input.riskPerLot)} but the F&O risk budget is ` +
@@ -385,7 +418,7 @@ export function describeFnoSizing(result: FnoSizingResult): string {
   return (
     `lot=${String(result.lotSize)} riskPerLot=₹${result.riskPerLot.toFixed(0)} ` +
     `capitalPerLot=₹${result.capitalPerLot.toFixed(0)} ` +
-    `budget=₹${result.riskBudget.toFixed(0)} | lots: risk=${String(result.lotsByRisk)}` +
+    `budget=₹${result.riskBudget.toFixed(0)}${result.lossRoomBinds ? " (loss-limit room)" : ""} | lots: risk=${String(result.lotsByRisk)}` +
     ` capital=${String(result.lotsByCapital)} exposure=${String(result.lotsByExposure)}` +
     cap("max", result.lotsByMaxLotsPerTrade) +
     cap("proposal", result.lotsByProposal) +
@@ -401,12 +434,16 @@ export interface EquitySizingInput {
   /** Equity lot size — 1 for the cash market. */
   lotSize: number;
   qtyProposal?: number;
+  /** The most the trade may lose at its stop under the loss limits (PLAN.md 14.42). */
+  lossRoom?: number;
 }
 
 export interface EquitySizingResult {
   readonly kind: "EQUITY";
   readonly riskPerUnit: number;
   readonly riskBudget: number;
+  /** True when the loss limits' room, not `riskPerTrade`, set the budget. */
+  readonly lossRoomBinds: boolean;
   readonly byRisk: number;
   readonly byCapital: number;
   readonly byAvailable: number;
@@ -422,12 +459,17 @@ export interface EquitySizingResult {
 export function sizeEquity(input: EquitySizingInput): EquitySizingResult {
   const { entryPrice, stopPrice, portfolio, limits, lotSize } = input;
   const riskPerUnit = Math.abs(entryPrice - stopPrice);
-  const riskBudget = limits.riskPerTrade * portfolio.allocatedCapital;
+  const { riskBudget, lossRoomBinds } = budgetWithin(
+    limits.riskPerTrade,
+    portfolio.allocatedCapital,
+    input.lossRoom,
+  );
 
   const fail = (reason: string): EquitySizingResult => ({
     kind: "EQUITY",
     riskPerUnit,
     riskBudget,
+    lossRoomBinds,
     byRisk: 0,
     byCapital: 0,
     byAvailable: 0,
@@ -466,12 +508,17 @@ export function sizeEquity(input: EquitySizingInput): EquitySizingResult {
     kind: "EQUITY",
     riskPerUnit,
     riskBudget,
+    lossRoomBinds,
     byRisk,
     byCapital,
     byAvailable,
     byExposure,
     quantity,
     blockedReason:
-      quantity > 0 ? null : "no capacity within risk/exposure limits",
+      quantity > 0
+        ? null
+        : byRisk < lotSize && lossRoomBinds
+          ? `one share risks ₹${riskPerUnit.toFixed(2)} but only ₹${riskBudget.toFixed(0)} of the loss limit is left`
+          : "no capacity within risk/exposure limits",
   };
 }

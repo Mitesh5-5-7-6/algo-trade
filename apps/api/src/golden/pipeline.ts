@@ -11,9 +11,11 @@ import {
   type StrategyConfig,
   type Instrument,
   type Trade,
+  closedTradeResults,
   intervalMs,
   istDateKey,
   NSE_DEFAULT_SESSION,
+  recentLosses,
 } from "@neelkanth/core";
 import type { EventName, EventPayload } from "@neelkanth/contracts";
 import {
@@ -498,6 +500,15 @@ class ReplayPipeline {
         fixture.instruments?.find((i) => i.symbol === symbol) ?? null,
       readDailyRealizedLoss: () =>
         Promise.resolve(Math.max(0, -this.positionEngine.realizedPnl())),
+      // Skill 4's guards (PLAN.md 14.42), from the replay's own closed trades
+      // on its own clock — the arithmetic paper applies to the stored ones.
+      readRecentLosses: () =>
+        Promise.resolve(
+          recentLosses(
+            closedTradeResults([...this.tradesById.values()]),
+            this.now,
+          ),
+        ),
       readOpenPositionCount: () =>
         Promise.resolve(this.positionEngine.getOpenPositions().length),
       readPosition: (strategyId, symbol) =>

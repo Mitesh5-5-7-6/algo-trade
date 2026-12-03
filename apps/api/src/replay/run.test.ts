@@ -65,7 +65,7 @@ describe("a replay run's manifest and fingerprint (§4.5, D5)", () => {
     const { manifest } = await runHistoricalReplay(await request());
 
     expect(manifest.models).toEqual({
-      positionSizing: "1",
+      positionSizing: "2",
       exit: "1",
       slippage: { version: "1", model: { kind: "percent", pct: 0.0005 } },
       transactionCost: { version: "1", config: DEFAULT_CHARGES },

@@ -1,6 +1,7 @@
 import {
   contradictsMarket,
   directionalSide,
+  lossGuardLimits,
   type FnoSizingLog,
   type Position,
   type RiskCheckName,
@@ -185,8 +186,13 @@ export class RiskEngine {
 
       // --- Check 4: daily loss (risk-increasing only, plan/14 §4.3, §5) ---
       stage = "dailyLoss";
+      // The most this entry may lose at its stop (PLAN.md 14.42): what the
+      // day's and the week's limits have left. Without it one trade could
+      // take a day at ₹5,999 of ₹6,000 to ₹40,000.
+      let lossRoom: number | undefined;
       if (riskIncreasing) {
         const loss = await this.ports.readDailyRealizedLoss();
+        lossRoom = limits.maxDailyLoss - loss;
         const breach = loss >= limits.maxDailyLoss;
         checks.push({
           check: "dailyLoss",
@@ -208,6 +214,46 @@ export class RiskEngine {
         });
       }
 
+      // --- Checks 4b, 4c: skill 4's loss guards (risk-increasing only, PLAN.md 14.42) ---
+      // The week's loss against its cap, then the session's losing streak.
+      // Logged only where the runtime reads the record, so a decision made
+      // without it reads as it always did.
+      if (riskIncreasing && this.ports.readRecentLosses !== undefined) {
+        stage = "weeklyLoss";
+        const recent = await this.ports.readRecentLosses();
+        const guard = lossGuardLimits(limits);
+        const weekBreach = recent.weekLoss >= guard.maxWeeklyLoss;
+        checks.push({
+          check: "weeklyLoss",
+          passed: !weekBreach,
+          detail: `week's realized loss ${String(recent.weekLoss)} vs cap ${String(guard.maxWeeklyLoss)}`,
+        });
+        if (weekBreach)
+          return await this.finish(signal, checks, {
+            decision: "blocked",
+            failedCheck: "weeklyLoss",
+            reason: `this week's realized loss ${String(recent.weekLoss)} ≥ cap ${String(guard.maxWeeklyLoss)} — no new entries until Monday`,
+          });
+        lossRoom = Math.min(
+          lossRoom ?? Infinity,
+          guard.maxWeeklyLoss - recent.weekLoss,
+        );
+
+        stage = "lossStreak";
+        const streakBreach = recent.streak >= guard.maxLossStreak;
+        checks.push({
+          check: "lossStreak",
+          passed: !streakBreach,
+          detail: `${String(recent.streak)} losses in a row today vs pause at ${String(guard.maxLossStreak)}`,
+        });
+        if (streakBreach)
+          return await this.finish(signal, checks, {
+            decision: "blocked",
+            failedCheck: "lossStreak",
+            reason: `${String(recent.streak)} losses in a row today — new entries paused for the rest of the session`,
+          });
+      }
+
       // --- Check 5: size / exposure (risk-increasing only, plan/14 §4.4, §5) ---
       stage = "positionSize";
       if (!riskIncreasing) {
@@ -222,7 +268,12 @@ export class RiskEngine {
         });
       }
 
-      const sizing = await this.evaluateSize(signal, position, limits);
+      const sizing = await this.evaluateSize(
+        signal,
+        position,
+        limits,
+        lossRoom,
+      );
       checks.push(sizing.result);
       if (sizing.blocked) {
         return await this.finish(
@@ -283,7 +334,9 @@ export class RiskEngine {
     signal: Signal,
     position: Position | null,
     limits: RiskLimits,
+    lossRoom: number | undefined,
   ): Promise<SizingOutcome> {
+    const room = lossRoom === undefined ? {} : { lossRoom };
     const block = (reason: string, detail: string): SizingOutcome => ({
       blocked: true,
       reason,
@@ -327,6 +380,7 @@ export class RiskEngine {
         limits,
         openCount,
         opensNewPosition,
+        room,
       });
     }
 
@@ -344,6 +398,7 @@ export class RiskEngine {
       portfolio,
       limits,
       lotSize: instrument?.lotSize ?? 1,
+      ...room,
       ...(signal.qtyProposal === undefined
         ? {}
         : { qtyProposal: signal.qtyProposal }),
@@ -373,6 +428,9 @@ export class RiskEngine {
           `₹${sized.riskPerUnit.toFixed(2)}/share = ${String(sized.byRisk)}` +
           (sized.quantity < sized.byRisk
             ? `, capped to ${String(sized.quantity)}`
+            : "") +
+          (sized.lossRoomBinds
+            ? " — budget held to the loss limit's room"
             : ""),
       },
     };
@@ -395,6 +453,7 @@ export class RiskEngine {
     limits: RiskLimits;
     openCount: number;
     opensNewPosition: boolean;
+    room: { lossRoom?: number };
   }): SizingOutcome {
     const result = sizeFno({
       symbol: input.signal.symbol,
@@ -405,6 +464,7 @@ export class RiskEngine {
       limits: resolveFnoLimits(input.limits),
       openPositionCount: input.openCount,
       opensNewPosition: input.opensNewPosition,
+      ...input.room,
       ...(input.signal.qtyProposal === undefined
         ? {}
         : { qtyProposal: input.signal.qtyProposal }),

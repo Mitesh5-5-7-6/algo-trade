@@ -74,5 +74,9 @@ export function resolveLimits(
       "fnoMaxOpenPositions",
       tightenOptional(global.fnoMaxOpenPositions, override.fnoMaxOpenPositions),
     ),
+    // The loss guards (PLAN.md 14.42) are the operator's alone — account-wide
+    // record, account-wide limit — so they pass through untouched.
+    ...optional("maxLossStreak", global.maxLossStreak),
+    ...optional("maxWeeklyLoss", global.maxWeeklyLoss),
   };
 }
