@@ -1,7 +1,10 @@
 import {
   candlePatternAt,
   dailyLevels,
-  doublePatternAt,
+  CHART_PATTERN_NAMES,
+  chartPatternOutcome,
+  detectChartPatterns,
+  failedBreakout,
   istMinuteOfDay,
   lineValueAt,
   noiseBounds,
@@ -12,8 +15,11 @@ import {
   swingPoints,
   trendlinesAsOf,
   type ChartAnalysis,
+  type ChartPatternKind,
+  type ChartPatternStatus,
   type ChartSession,
   type LevelBar,
+  type PatternLine,
 } from "@neelkanth/core";
 
 export type { ChartAnalysis, ChartSession } from "@neelkanth/core";
@@ -67,6 +73,26 @@ function ema(closes: readonly number[], period: number): number[] {
   return out;
 }
 
+/** Wilder's ATR(14), bars oldest first. */
+function atrSeries(bars: readonly LevelBar[], period = 14): number[] {
+  const out: number[] = [];
+  let atr: number | null = null;
+  bars.forEach((b, i) => {
+    const prev = bars[i - 1];
+    const tr =
+      prev === undefined
+        ? b.high - b.low
+        : Math.max(
+            b.high - b.low,
+            Math.abs(b.high - prev.close),
+            Math.abs(b.low - prev.close),
+          );
+    atr = atr === null ? tr : (atr * (period - 1) + tr) / period;
+    out.push(atr);
+  });
+  return out;
+}
+
 const NAMES: Readonly<Record<string, string>> = {
   BULLISH_ENGULFING: "Bullish engulfing",
   BEARISH_ENGULFING: "Bearish engulfing",
@@ -74,6 +100,25 @@ const NAMES: Readonly<Record<string, string>> = {
   SHOOTING_STAR: "Shooting star",
   INSIDE_BAR: "Inside bar",
 };
+
+/** Where a confirmed chart pattern stands, in words (PLAN.md 14.41). */
+const PATTERN_STATUS: Readonly<Record<ChartPatternStatus, string>> = {
+  CONFIRMED: "live, neither stop nor target reached",
+  TARGET_HIT: "target reached",
+  STOPPED: "stopped out",
+  FAILED: "failed, closed back inside",
+  EXPIRED: "expired, neither reached in 72 bars",
+};
+
+/** The line a pattern's close went through, in words. */
+function brokenLine(kind: ChartPatternKind, direction: 1 | -1): string {
+  if (kind.includes("DOUBLE") || kind.includes("SHOULDERS"))
+    return "the neckline";
+  if (kind === "ASC_TRIANGLE") return "the flat top";
+  if (kind === "DESC_TRIANGLE") return "the flat bottom";
+  if (kind.includes("FLAG")) return "the flag";
+  return direction === 1 ? "the upper line" : "the lower line";
+}
 
 /**
  * The chart for `symbol` from its recent sessions (the last is drawn).
@@ -95,6 +140,7 @@ export function chartAnalysis(
     lines: [],
     series: [],
     markers: [],
+    trend: null,
     notes: [],
   };
   if (today === undefined || today.bars.length === 0)
@@ -238,6 +284,36 @@ export function chartAnalysis(
     });
   }
 
+  // --- The trend, in words (PLAN.md 14.40): the close against the EMA 20
+  // and its slope over three bars — what the chart shows, not a signal ---
+  const e20 = ema(
+    allBars.map((b) => b.close),
+    20,
+  );
+  const atr = atrSeries(allBars);
+  const at = (j: number) => offset + j;
+  {
+    const j = bars.length - 1;
+    const e = e20[at(j)] ?? last.close;
+    const slope = e - (e20[at(j) - 3] ?? e);
+    const fromOpen = ((last.close / first.open - 1) * 100).toFixed(2);
+    out.trend =
+      last.close < e && slope < 0
+        ? {
+            direction: "DOWN",
+            label: `down — below a falling EMA 20 (${fromOpen}% on the day)`,
+          }
+        : last.close > e && slope > 0
+          ? {
+              direction: "UP",
+              label: `up — above a rising EMA 20 (${fromOpen}% on the day)`,
+            }
+          : {
+              direction: "SIDEWAYS",
+              label: `sideways — around a flat EMA 20 (${fromOpen}% on the day)`,
+            };
+  }
+
   // --- The noise area (Zarattini, Aziz & Barbon 2024) ---
   const history = sessions.slice(0, -1).map((x) => x.bars);
   const prevClose = prev?.bars.at(-1)?.close ?? first.open;
@@ -264,34 +340,85 @@ export function chartAnalysis(
   } else out.notes.push("the noise area needs 14 earlier sessions of 5m bars");
 
   // --- Patterns on today's bars ---
-  const seenDoubles = new Set<string>();
   for (let j = 1; j < bars.length; j += 1) {
     const bar = bars[j];
     if (bar === undefined) continue;
+    // A candle counts only when the bar is at least half the recent average
+    // range — the rule the 14.39 test used; a tiny bar's shape is noise. Named
+    // with the trend it formed in: a hammer below a falling EMA 20 is not the
+    // textbook bottom (on NIFTY it was followed by more fall 69% of the time).
     const c = candlePatternAt(bars, j);
-    if (c !== null)
+    const big = bar.high - bar.low >= 0.5 * (atr[at(j)] ?? 0);
+    if (c !== null && big) {
+      const e = e20[at(j)] ?? bar.close;
+      const slope = e - (e20[at(j) - 3] ?? e);
+      const context =
+        bar.close < e && slope < 0
+          ? " in a downtrend"
+          : bar.close > e && slope > 0
+            ? " in an uptrend"
+            : "";
       out.markers.push({
         family: `${c.kind} candle`,
-        label: NAMES[c.kind] ?? c.kind,
+        label: `${NAMES[c.kind] ?? c.kind}${context}`,
         ts: bar.ts,
         direction: c.direction,
       });
-    const pattern = doublePatternAt(bars, swings, j);
-    // Marked once, at its first confirmation: price wobbling around the
-    // neckline confirms the same two peaks again and again.
-    const key =
-      pattern === null
-        ? ""
-        : `${pattern.kind}|${String(pattern.first.index)}|${String(pattern.second.index)}`;
-    if (pattern !== null && !seenDoubles.has(key)) {
-      seenDoubles.add(key);
-      out.markers.push({
-        family: pattern.kind,
-        label: `${pattern.kind === "DOUBLE_TOP" ? "Double top" : "Double bottom"} (neckline ${pattern.neckline.toFixed(0)})`,
-        ts: bar.ts,
-        direction: pattern.direction,
+    }
+  }
+
+  // --- Skill 1's chart patterns (PLAN.md 14.41): found on the whole stored
+  // run (a pattern may start the day before), drawn when its close through
+  // the line came today — its lines, stop and target, and where it stands ---
+  for (const s of detectChartPatterns(allBars)) {
+    if (s.index < offset) continue;
+    const name = CHART_PATTERN_NAMES[s.kind];
+    const tsOf = (i: number) => allBars[i]?.ts ?? last.ts;
+    /** A line's start moved to today's first bar when it began earlier. */
+    const fromToday = (l: PatternLine) => {
+      if (l.from.index >= offset) return l.from;
+      const span = l.to.index - l.from.index;
+      const slope = span === 0 ? 0 : (l.to.price - l.from.price) / span;
+      return {
+        index: offset,
+        price: l.from.price + slope * (offset - l.from.index),
+      };
+    };
+    for (const l of s.lines) {
+      const from = fromToday(l);
+      out.lines.push({
+        family: s.kind,
+        label: `${name} ${l.label}`,
+        from: { ts: tsOf(from.index), price: from.price },
+        to: { ts: tsOf(l.to.index), price: l.to.price },
       });
     }
+    const outcome = chartPatternOutcome(allBars, s);
+    const end = tsOf(outcome.index ?? allBars.length - 1);
+    for (const [what, price] of [
+      ["stop", s.stop],
+      ["target", s.target],
+    ] as const)
+      out.lines.push({
+        family: s.kind,
+        label: `${name} ${what}`,
+        from: { ts: tsOf(s.index), price },
+        to: { ts: end, price },
+      });
+    out.markers.push({
+      family: s.kind,
+      label: `${name}: closed ${s.direction === 1 ? "above" : "below"} ${brokenLine(s.kind, s.direction)} — ${PATTERN_STATUS[outcome.status]}`,
+      ts: tsOf(s.index),
+      direction: s.direction,
+    });
+    const trap = failedBreakout(allBars, atr, s);
+    if (trap !== null)
+      out.markers.push({
+        family: s.kind,
+        label: `${name}: the break failed — closed back inside (the "trap")`,
+        ts: tsOf(trap.index),
+        direction: trap.direction,
+      });
   }
   const e9 = out.series.find((x) => x.label === "EMA 9")?.points ?? [];
   const e21 = out.series.find((x) => x.label === "EMA 21")?.points ?? [];

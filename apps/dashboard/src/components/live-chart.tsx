@@ -292,13 +292,10 @@ export function LiveChart({
             : m.direction === 1
               ? "belowBar"
               : "inBar",
-        color: m.direction === 1 ? GREEN : m.direction === -1 ? RED : MUTED,
-        shape:
-          m.direction === 1
-            ? "arrowUp"
-            : m.direction === -1
-              ? "arrowDown"
-              : "circle",
+        // A plain dot, never a green or red arrow: a pattern names a shape;
+        // 14.39 found none that says where price goes next (PLAN.md 14.40).
+        color: MUTED,
+        shape: "circle",
         text: m.label,
       }));
     s.markers.setMarkers(markers);

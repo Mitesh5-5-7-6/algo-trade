@@ -33,7 +33,13 @@ import {
   type BackfillReport,
 } from "../jobs/historical-backfill.js";
 import { resolveFnoLimits } from "@neelkanth/engines";
-import { istDateKey, startOfDayIST, type TradeCard } from "@neelkanth/core";
+import {
+  closedTradeResults,
+  istDateKey,
+  lossGuardLimits,
+  startOfDayIST,
+  type TradeCard,
+} from "@neelkanth/core";
 import { cardLive } from "../signals/card-status.js";
 import { cardGreeks } from "../signals/card-greeks.js";
 import {
@@ -46,6 +52,7 @@ import type { ApiServer } from "../server.js";
 import { NotFoundError, ValidationError } from "../errors.js";
 import type { RuntimeControls, StepUpVerifier } from "./controls.js";
 import { buildActivityFeed } from "./activity.js";
+import { EXPECTANCY_WINDOW_DAYS, riskGuardsReport } from "./risk-guards.js";
 
 /** Single-operator system (plan/21 §6); replaced by the session user with auth. */
 const OPERATOR_ID = "operator";
@@ -245,6 +252,17 @@ export function loosensLimits(current: RiskLimits, next: RiskLimits): boolean {
   ) {
     return true;
   }
+
+  // Skill 4's guards (PLAN.md 14.42), compared as the engine applies them:
+  // an absent weekly cap is twice the daily limit, so clearing a tighter one
+  // loosens it too.
+  const guardFrom = lossGuardLimits(current);
+  const guardTo = lossGuardLimits(next);
+  if (
+    guardTo.maxLossStreak > guardFrom.maxLossStreak ||
+    guardTo.maxWeeklyLoss > guardFrom.maxWeeklyLoss
+  )
+    return true;
 
   // The F&O limits are optional and fall back to their equity counterparts, so
   // comparing the raw fields would miss two real loosenings: setting a
@@ -609,6 +627,24 @@ export function registerControlPlane(
   // per-day history is /pnl/history (plan/07 pnl_snapshots).
   app.get("/pnl/curve", () => runtime.equityCurve());
   app.get("/pnl/history", () => pnlSnapshots.findByScope("global", LIST_LIMIT));
+
+  // Skill 4's guards and expectancy (PLAN.md 14.42), for the P&L page: the
+  // three loss guards as the Risk Engine applies them, and what each
+  // strategy's closed trades of the last 90 days say.
+  app.get("/risk/guards", async () => {
+    const now = Date.now();
+    const current = await settings.getGlobal();
+    const rows = await trades.findClosedSince(
+      now - EXPECTANCY_WINDOW_DAYS * 86_400_000,
+    );
+    return riskGuardsReport({
+      limits: current.globalRiskLimits,
+      capital: current.capitalAllocation,
+      todayLoss: Math.max(0, -runtime.realizedPnl()),
+      closed: closedTradeResults(rows),
+      now,
+    });
+  });
 
   // --- Settings (plan/07 `settings`) ---
 

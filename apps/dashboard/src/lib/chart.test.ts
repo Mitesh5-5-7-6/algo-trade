@@ -95,3 +95,37 @@ describe("the live charts' helpers (PLAN.md 14.36)", () => {
     expect(optionToChart([], [])).toBeNull();
   });
 });
+
+describe("patterns on the chart (PLAN.md 14.40)", () => {
+  it("start switched off, and their legend says what the test found", () => {
+    const patterns = CHART_GROUPS.find((g) => g.id === "patterns");
+    expect(patterns?.on).toBe(false);
+    if (patterns === undefined) throw new Error("no patterns group");
+    const first = verdictsFor(patterns)[0];
+    expect(first?.proven).toBe(false);
+    expect(first?.text).toMatch(/coin flip/);
+  });
+});
+
+describe("skill 1's chart patterns on the chart (PLAN.md 14.41)", () => {
+  const group = CHART_GROUPS.find((g) => g.id === "chartPatterns");
+
+  it("have their own toggle, on, holding all eleven patterns", () => {
+    expect(group?.label).toBe("Chart patterns");
+    expect(group?.on).toBe(true);
+    expect(group?.families).toHaveLength(11);
+    expect(familyOn("HEAD_SHOULDERS", new Set(["chartPatterns"]))).toBe(true);
+    // The double top moved here from the candle patterns' toggle.
+    expect(familyOn("DOUBLE_TOP", new Set(["patterns"]))).toBe(false);
+    expect(familyOn("DOUBLE_TOP", new Set(["chartPatterns"]))).toBe(true);
+  });
+
+  it("list what the 14.41 test found for each, none proven", () => {
+    if (group === undefined) throw new Error("no chart patterns group");
+    const v = verdictsFor(group);
+    expect(v.map((x) => x.family)).toContain("Head and shoulders");
+    expect(v).toHaveLength(12);
+    expect(v[0]?.text).toMatch(/random/);
+    expect(v.every((x) => !x.proven)).toBe(true);
+  });
+});

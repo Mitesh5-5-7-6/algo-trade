@@ -124,6 +124,22 @@ export class TradesRepository {
     return doc === null ? null : TradeSchema.parse(doc);
   }
 
+  /**
+   * Trades closed at or after `fromTs`, oldest exit first — today's losing
+   * streak and the week's loss read from these (PLAN.md 14.42). A week of an
+   * intraday account is a few dozen rows, read once per entry signal.
+   */
+  async findClosedSince(fromTs: number): Promise<Trade[]> {
+    const docs = await this.collection
+      .find(
+        { status: "CLOSED", exitTime: { $gte: fromTs } },
+        { projection: { _id: 0 } },
+      )
+      .sort({ exitTime: 1 })
+      .toArray();
+    return docs.map((doc) => TradeSchema.parse(doc));
+  }
+
   /** The most recent trades, newest first — the operator's read model. */
   async findRecent(limit: number): Promise<Trade[]> {
     const docs = await this.collection

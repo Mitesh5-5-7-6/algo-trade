@@ -94,3 +94,29 @@ describe("loosensLimits on the F&O fields (task 14.10)", () => {
     expect(loosensLimits(BASE, without("fnoRiskPerTrade"))).toBe(false);
   });
 });
+
+describe("loosensLimits on skill 4's loss guards (PLAN.md 14.42)", () => {
+  it("asks for the password to allow more losses in a row", () => {
+    expect(
+      loosensLimits(
+        { ...BASE, maxLossStreak: 3 },
+        { ...BASE, maxLossStreak: 4 },
+      ),
+    ).toBe(true);
+  });
+
+  it("asks for it to raise the weekly cap above the default of twice the daily limit", () => {
+    // BASE's daily ₹5,000 makes the default weekly cap ₹10,000.
+    expect(loosensLimits(BASE, { ...BASE, maxWeeklyLoss: 15_000 })).toBe(true);
+  });
+
+  it("asks for it to clear a tighter weekly cap back to the default", () => {
+    expect(loosensLimits({ ...BASE, maxWeeklyLoss: 7_000 }, BASE)).toBe(true);
+  });
+
+  it("never asks to tighten either guard", () => {
+    expect(
+      loosensLimits(BASE, { ...BASE, maxLossStreak: 2, maxWeeklyLoss: 6_000 }),
+    ).toBe(false);
+  });
+});

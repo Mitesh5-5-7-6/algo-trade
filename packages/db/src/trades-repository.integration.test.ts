@@ -200,6 +200,31 @@ describe("TradesRepository — persistence", () => {
     const repo = new TradesRepository(connection.db);
     expect(await repo.findRange(3_000, 1_000)).toEqual([]);
   });
+  it("reads trades closed since an instant, oldest exit first — the loss guards' read (PLAN.md 14.42)", async () => {
+    const repo = new TradesRepository(connection.db);
+    const closedAt = (tradeId: string, exitAt: number): Trade =>
+      applyTradeFill(
+        applyTradeFill(
+          null,
+          entry({ orderId: `${tradeId}_in`, filledAt: exitAt - 500 }),
+          context(tradeId),
+        ).trade,
+        entry({
+          orderId: `${tradeId}_out`,
+          side: "SELL",
+          price: 95,
+          filledAt: exitAt,
+        }),
+        context(tradeId),
+      ).trade;
+    await repo.save(closedAt("trd_before", 5_000));
+    await repo.save(closedAt("trd_late", 30_000));
+    await repo.save(closedAt("trd_early", 20_000));
+    await repo.save(openTrade("trd_still_open"));
+
+    const since = await repo.findClosedSince(10_000);
+    expect(since.map((t) => t.tradeId)).toEqual(["trd_early", "trd_late"]);
+  });
 });
 
 /**

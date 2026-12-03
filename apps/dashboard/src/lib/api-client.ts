@@ -28,6 +28,7 @@ import type { ActivityEntry } from "./data";
 import type { OddsCoverage, OddsRequest, OddsResponse } from "./odds";
 import type { ScanCoverage, ScanRequest, ScanResponse } from "./scan";
 import type { LiveTradeCard } from "./trade-card";
+import type { RiskGuardsReport } from "./risk-guards";
 
 /**
  * The REST half of the two data channels (plan/06 §5): request/response for
@@ -264,6 +265,7 @@ export const api = {
     }),
   pnl: () => apiFetch<PnlSummary>("/pnl"),
   pnlCurve: () => apiFetch<EquityPoint[]>("/pnl/curve"),
+  riskGuards: () => apiFetch<RiskGuardsReport>("/risk/guards"),
   controlStatus: () => apiFetch<ControlStatus>("/control/status"),
   /** Where to send the operator to authorise FYERS (plan/19 §2). */
   fyersLoginUrl: () => apiFetch<{ url: string }>("/auth/fyers/login-url"),

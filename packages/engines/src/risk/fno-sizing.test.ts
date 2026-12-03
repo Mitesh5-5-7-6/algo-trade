@@ -76,6 +76,7 @@ function size(
     instrument?: Instrument;
     openPositionCount?: number;
     opensNewPosition?: boolean;
+    lossRoom?: number;
   } = {},
 ) {
   return sizeFno({
@@ -87,6 +88,9 @@ function size(
     limits: resolveFnoLimits({ ...LIMITS, ...overrides.limits }),
     openPositionCount: overrides.openPositionCount ?? 0,
     opensNewPosition: overrides.opensNewPosition ?? true,
+    ...(overrides.lossRoom === undefined
+      ? {}
+      : { lossRoom: overrides.lossRoom }),
   });
 }
 
@@ -625,5 +629,27 @@ describe("regression: the reported BANKNIFTY 'one lot of 30 does not fit in 20' 
     expect(result.lotsByCapital).toBe(5);
     expect(result.allowedLots).toBe(3);
     expect(result.quantity).toBe(90);
+  });
+});
+
+describe("F&O sizing within the loss room left (PLAN.md 14.42)", () => {
+  it("caps the risk budget at what the loss limits leave", () => {
+    // ₹2,000 budget would buy 3 lots at ₹650; ₹1,400 left buys 2.
+    const r = size({ lossRoom: 1_400 });
+    expect(r.riskBudget).toBe(1_400);
+    expect(r.allowedLots).toBe(2);
+    expect(r.quantity).toBe(2 * LOT);
+  });
+
+  it("leaves the budget alone when the room is wider", () => {
+    expect(size({ lossRoom: 50_000 }).riskBudget).toBe(2_000);
+  });
+
+  it("blocks one lot that would lose more than is left, and says so", () => {
+    const r = size({ lossRoom: 500 });
+    expect(r.quantity).toBe(0);
+    expect(r.blockedReason).toBe(
+      "one lot risks ₹650 but only ₹500 of the loss limit is left — ONE LOT EXCEEDS RISK BUDGET",
+    );
   });
 });

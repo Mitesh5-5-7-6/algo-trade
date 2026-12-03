@@ -2,6 +2,7 @@ import type {
   Instrument,
   MarketView,
   Position,
+  RecentLosses,
   RiskLimits,
   RiskLog,
   RiskRules,
@@ -66,6 +67,13 @@ export interface RiskPorts {
   readLessonVerdict?(
     signal: Signal,
   ): { blocked: boolean; detail: string } | null;
+  /**
+   * Today's losing streak and this week's realized loss, account-wide, from
+   * the closed trades (PLAN.md 14.42) — read through `recentLosses` so paper
+   * and its replay count alike. Absent, neither loss guard runs; present and
+   * failing, the entry is blocked (fail-closed, plan/14 §9).
+   */
+  readRecentLosses?(): Promise<RecentLosses>;
   /**
    * The contract this symbol names, for its lot size. Null when the symbol
    * master has no such row — which the sizing step must treat as a reason to

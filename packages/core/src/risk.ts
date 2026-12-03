@@ -14,6 +14,10 @@ export const RiskCheckNameSchema = z.enum([
   /** An applied lesson (PLAN.md 14.28) — present only when the operator applied one. */
   "lesson",
   "dailyLoss",
+  /** This week's loss against its cap (PLAN.md 14.42) — logged when the runtime reads it. */
+  "weeklyLoss",
+  /** Losses in a row this session (PLAN.md 14.42) — logged when the runtime reads it. */
+  "lossStreak",
   "positionSize",
 ]);
 export type RiskCheckName = z.infer<typeof RiskCheckNameSchema>;
@@ -105,6 +109,16 @@ export const RiskLimitsSchema = z.object({
   fnoMaxExposure: z.number().min(0).max(1).optional(),
   /** Max concurrently open F&O positions. Falls back to `maxOpenPositions`. */
   fnoMaxOpenPositions: z.number().int().positive().optional(),
+
+  // --- Loss guards (PLAN.md 14.42, skill 4) ---
+  //
+  // Optional, with their defaults in `lossGuardLimits`, so settings rows
+  // written before they existed still parse — and still get the guards.
+
+  /** Losing trades in a row in one session before new entries pause until the next. Default 3. */
+  maxLossStreak: z.number().int().positive().optional(),
+  /** The most the week (from Monday IST) may lose before new entries stop until Monday. Default 2 × `maxDailyLoss`. */
+  maxWeeklyLoss: z.number().positive().optional(),
 });
 export type RiskLimits = z.infer<typeof RiskLimitsSchema>;
 

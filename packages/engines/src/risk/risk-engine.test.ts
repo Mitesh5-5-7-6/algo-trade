@@ -8,6 +8,7 @@ import {
   type RiskDecision,
   type RiskLimits,
   type RiskLog,
+  type RecentLosses,
   type RiskRules,
   type SessionPhase,
   type Signal,
@@ -52,6 +53,8 @@ interface State {
   /** The applied lessons' verdict (PLAN.md 14.28); absent = none in scope. */
   lesson?: { blocked: boolean; detail: string } | null;
   lessonAsked?: number;
+  /** Today's streak and the week's loss (PLAN.md 14.42); absent = no port. */
+  recent?: RecentLosses | Error;
 }
 
 function harness(init: Partial<State> = {}) {
@@ -117,6 +120,14 @@ function harness(init: Partial<State> = {}) {
       events.push({ name, payload });
       return Promise.resolve();
     },
+    ...(state.recent === undefined
+      ? {}
+      : {
+          readRecentLosses: () =>
+            state.recent instanceof Error
+              ? Promise.reject(state.recent)
+              : Promise.resolve(state.recent ?? { streak: 0, weekLoss: 0 }),
+        }),
   };
   const engine = new RiskEngine({
     ports,
@@ -231,8 +242,14 @@ describe("RiskEngine — check 3 daily loss (plan/14 §4.3)", () => {
   });
 
   it("approves just under the limit", async () => {
+    // ₹1 of the ₹5,000 left, and since PLAN.md 14.42 the stop must fit in
+    // it: a ₹0.50 stop allows 2 shares (a ₹5 one would be refused).
     const h = harness({ dailyLoss: 4999 });
-    expect((await h.engine.validate(signal())).decision).toBe("approved");
+    expect(
+      await h.engine.validate(
+        signal({ stopLoss: 99.5, qtyProposal: undefined }),
+      ),
+    ).toEqual({ decision: "approved", cappedQty: 2 });
   });
 
   it("NEVER blocks an exit on the loss limit (asymmetry, plan/14 §5)", async () => {
@@ -712,5 +729,95 @@ describe("RiskEngine — fail-closed (plan/14 §9)", () => {
     });
     expect(h.errors).toHaveLength(1);
     expect((h.errors[0] as Error).message).toContain("not hydrated");
+  });
+});
+
+describe("RiskEngine — skill 4's loss guards (PLAN.md 14.42)", () => {
+  it("pauses new entries for the session after 3 losses in a row", async () => {
+    const h = harness({ recent: { streak: 3, weekLoss: 0 } });
+    const decision = await h.engine.validate(signal());
+    expect(decision).toMatchObject({ failedCheck: "lossStreak" });
+    expect(blockedReason(decision)).toContain("3 losses in a row");
+  });
+
+  it("lets entries through after 2, logging both guards in order", async () => {
+    const h = harness({ recent: { streak: 2, weekLoss: 1000 } });
+    const decision = await h.engine.validate(signal());
+    expect(decision.decision).toBe("approved");
+    expect(h.logs[0]?.checks.map((c) => c.check)).toEqual([
+      "session",
+      "duplicate",
+      "marketBias",
+      "dailyLoss",
+      "weeklyLoss",
+      "lossStreak",
+      "positionSize",
+    ]);
+  });
+
+  it("stops new entries once the week has lost twice the daily limit", async () => {
+    // Daily limit ₹5,000, so the week's cap is ₹10,000.
+    const h = harness({ recent: { streak: 0, weekLoss: 10_000 } });
+    const decision = await h.engine.validate(signal());
+    expect(decision).toMatchObject({ failedCheck: "weeklyLoss" });
+    expect(blockedReason(decision)).toContain("10000");
+  });
+
+  it("holds the operator's own streak and weekly limits when set", async () => {
+    const global = { ...GLOBAL, maxLossStreak: 2, maxWeeklyLoss: 7000 };
+    const streak = harness({ global, recent: { streak: 2, weekLoss: 0 } });
+    expect(await streak.engine.validate(signal())).toMatchObject({
+      failedCheck: "lossStreak",
+    });
+    const week = harness({ global, recent: { streak: 0, weekLoss: 7000 } });
+    expect(await week.engine.validate(signal())).toMatchObject({
+      failedCheck: "weeklyLoss",
+    });
+  });
+
+  it("never blocks an exit, however bad the day or the week", async () => {
+    const h = harness({
+      position: longPosition,
+      recent: { streak: 6, weekLoss: 50_000 },
+    });
+    const decision = await h.engine.validate(signal({ side: "SELL" }));
+    expect(decision).toEqual({ decision: "approved", reducing: true });
+  });
+
+  it("fails closed when the trade record cannot be read", async () => {
+    const h = harness({ recent: new Error("mongo down") });
+    const decision = await h.engine.validate(signal());
+    expect(decision).toMatchObject({ failedCheck: "weeklyLoss" });
+    expect(blockedReason(decision)).toContain("fail closed");
+    expect(h.errors).toHaveLength(1);
+  });
+
+  it("sizes so the stop cannot lose more than the day's loss room", async () => {
+    // ₹4,700 lost of ₹5,000: ₹300 left. ₹5 a share at the stop → 60 shares,
+    // where the ₹1,000 risk budget alone would allow 200.
+    const h = harness({ dailyLoss: 4_700 });
+    const decision = await h.engine.validate(
+      signal({ qtyProposal: undefined }),
+    );
+    expect(decision).toEqual({ decision: "approved", cappedQty: 60 });
+    expect(h.logs[0]?.checks.at(-1)?.detail).toContain("loss limit");
+  });
+
+  it("nor more than the week's loss room", async () => {
+    // ₹9,800 lost of the week's ₹10,000: ₹200 left → 40 shares.
+    const h = harness({ recent: { streak: 0, weekLoss: 9_800 } });
+    const decision = await h.engine.validate(
+      signal({ qtyProposal: undefined }),
+    );
+    expect(decision).toEqual({ decision: "approved", cappedQty: 40 });
+  });
+
+  it("refuses an entry whose single share would lose more than is left", async () => {
+    const h = harness({ dailyLoss: 4_998 }); // ₹2 left, ₹5 a share
+    const decision = await h.engine.validate(
+      signal({ qtyProposal: undefined }),
+    );
+    expect(decision).toMatchObject({ failedCheck: "positionSize" });
+    expect(blockedReason(decision)).toContain("loss limit");
   });
 });

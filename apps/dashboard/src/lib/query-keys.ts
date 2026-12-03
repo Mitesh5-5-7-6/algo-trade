@@ -17,6 +17,9 @@ export const qk = {
   // every throttled tick, but the curve gains one point a minute — it refetches
   // on its own interval instead of riding that cascade.
   pnlCurve: ["pnlCurve"] as const,
+  // Skill 4's guards (PLAN.md 14.42): refetched on its own interval, like
+  // the curve — a closed trade moves it, a tick does not.
+  riskGuards: ["risk", "guards"] as const,
   controlStatus: ["control", "status"] as const,
   // Research data, not trading state: no socket event invalidates it.
   oddsCoverage: ["research", "odds", "coverage"] as const,

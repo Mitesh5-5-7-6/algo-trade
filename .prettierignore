@@ -13,3 +13,7 @@ golden-record.json
 # newer ARCHITECTURE_DECISION / RND_RESEARCH_SPECIFICATION sections into docs/.
 # Not formatted: these are inputs, not repository documentation.
 AI_Plan/
+
+# The Python backtest kit and its source guide (PLAN.md 14.41): research
+# inputs kept as delivered, not repository documentation.
+research/

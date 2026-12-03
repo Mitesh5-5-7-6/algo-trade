@@ -577,6 +577,111 @@ for (const [underlying, symbol] of [
       test: cell("test", bullish),
     });
   }
+
+  // --- 4. Candles WITH the trend vs AGAINST it (2026-12-02: "the chart is
+  // bearish, why a green hammer?"). Trend: the close on the EMA 20's side and
+  // the EMA 20 sloping that way over three bars. A rejection candle is a
+  // pin bar, an engulfing bar, or a bar closing in its far third. ---
+  const e20 = ema(20);
+  const setups = new Map<
+    string,
+    {
+      learn: { hits: number; n: number; nets: number[] };
+      test: { hits: number; n: number; nets: number[] };
+    }
+  >();
+  const record = (
+    name: string,
+    period: "learn" | "test",
+    hit: boolean,
+    net: number | null,
+  ) => {
+    let s = setups.get(name);
+    if (s === undefined) {
+      s = {
+        learn: { hits: 0, n: 0, nets: [] },
+        test: { hits: 0, n: 0, nets: [] },
+      };
+      setups.set(name, s);
+    }
+    s[period].n += 1;
+    if (hit) s[period].hits += 1;
+    if (net !== null) s[period].nets.push(net);
+  };
+  sessions.forEach((day, d) => {
+    if (d < 1) return;
+    const period = periodOf(d);
+    const bars = day.bars;
+    const base = starts[d] ?? 0;
+    const taken = new Map<string, number>();
+    for (let j = 4; j < bars.length - 6; j += 1) {
+      const b = bars[j]!;
+      const p1 = bars[j - 1]!;
+      const m = minuteOf(b.ts) + 5;
+      if (m < hm(9, 30) || m > hm(14, 30)) continue;
+      const a = atr[base + j] ?? 0;
+      const r = b.high - b.low;
+      if (!(r > 0) || r < 0.5 * a) continue;
+      const ema20 = e20[base + j] ?? b.close;
+      const slope = ema20 - (e20[base + j - 3] ?? ema20);
+      const down = b.close < ema20 && slope < 0;
+      const up = b.close > ema20 && slope > 0;
+      if (!down && !up) continue;
+      const body = Math.abs(b.close - b.open);
+      const top = Math.max(b.open, b.close);
+      const bottom = Math.min(b.open, b.close);
+      const p1Top = Math.max(p1.open, p1.close);
+      const p1Bottom = Math.min(p1.open, p1.close);
+      const bearReject =
+        (b.high - top >= 2 * body && bottom - b.low <= 0.25 * r) ||
+        (p1.close > p1.open &&
+          b.close < b.open &&
+          top >= p1Top &&
+          bottom <= p1Bottom &&
+          body >= r / 3) ||
+        (b.close < b.open && b.close <= b.low + r / 3);
+      const bullReject =
+        (bottom - b.low >= 2 * body && b.high - top <= 0.25 * r) ||
+        (p1.close < p1.open &&
+          b.close > b.open &&
+          top >= p1Top &&
+          bottom <= p1Bottom &&
+          body >= r / 3) ||
+        (b.close > b.open && b.close >= b.high - r / 3);
+      const fwd = ((bars[j + 6]!.close - b.close) / b.close) * 100;
+      const go = (name: string, dir: 1 | -1) => {
+        if ((taken.get(name) ?? 0) >= 2) return;
+        taken.set(name, (taken.get(name) ?? 0) + 1);
+        const entry = bars[j + 1]?.open ?? b.close;
+        const stop = dir === 1 ? b.low * (1 - 0.0003) : b.high * (1 + 0.0003);
+        const net = trade(bars, j, dir, stop, entry + 2 * (entry - stop));
+        record(name, period, dir * fwd > 0, net);
+      };
+      if (down && bearReject && b.high >= ema20)
+        go("WITH trend: bearish rejection at the EMA 20 (sell the rally)", -1);
+      if (up && bullReject && b.low <= ema20)
+        go("WITH trend: bullish rejection at the EMA 20 (buy the dip)", 1);
+      if (down && bearReject) go("WITH trend: bearish rejection, anywhere", -1);
+      if (up && bullReject) go("WITH trend: bullish rejection, anywhere", 1);
+      if (down && bullReject)
+        go("AGAINST trend: bullish candle in a downtrend (today's hammers)", 1);
+      if (up && bearReject)
+        go("AGAINST trend: bearish candle in an uptrend", -1);
+    }
+  });
+  console.log(
+    "\n4. CANDLES WITH THE TREND vs AGAINST IT — right after 30 min, and as an option trade after costs (stop beyond the candle, target 2×, two a day at most)",
+  );
+  console.log(
+    "   setup                                                          learn: n  right  PF    | test: n  right  PF",
+  );
+  for (const [name, s] of setups) {
+    const rate = (x: { hits: number; n: number }) =>
+      x.n > 0 ? (100 * x.hits) / x.n : 0;
+    console.log(
+      `   ${name.padEnd(62)} ${String(s.learn.n).padStart(4)}  ${rate(s.learn).toFixed(0).padStart(3)}%  ${stats(s.learn.nets).pf.toFixed(2)}  | ${String(s.test.n).padStart(4)}  ${rate(s.test).toFixed(0).padStart(3)}%  ${stats(s.test.nets).pf.toFixed(2)}`,
+    );
+  }
 }
 await client.close();
 

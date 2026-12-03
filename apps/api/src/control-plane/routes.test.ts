@@ -13,6 +13,7 @@ import {
   type MongoProbe,
 } from "../test-support/infra.js";
 import {
+  applyTradeFill,
   istDateKey,
   optionPrice,
   startOfDayIST,
@@ -35,6 +36,7 @@ import {
   TradeCardsRepository,
   PreMarketChecksRepository,
   CandlesRepository,
+  TradesRepository,
   type MongoConnection,
 } from "@neelkanth/db";
 import { createLogger } from "@neelkanth/logger";
@@ -376,6 +378,53 @@ describe("read-model routes", () => {
     expect(curve.json()).toEqual([
       { ts: 1000, realizedPnl: 250, unrealizedPnl: 40 },
     ]);
+  });
+
+  it("serves skill 4's guards and expectancy from the closed trades (PLAN.md 14.42)", async () => {
+    makeApp();
+    const now = Date.now();
+    const fill = (
+      orderId: string,
+      side: "BUY" | "SELL",
+      price: number,
+      at: number,
+    ) => ({
+      orderId,
+      side,
+      qty: 10,
+      price,
+      charges: 0,
+      slippage: 0,
+      filledAt: at,
+    });
+    const ctx = {
+      tradeId: "trd_guard",
+      strategyId: "str_guard",
+      symbol: "NSE:GUARD-EQ",
+      mode: "paper" as const,
+    };
+    const open = applyTradeFill(
+      null,
+      fill("ord_g_in", "BUY", 100, now - 60_000),
+      ctx,
+    ).trade;
+    await new TradesRepository(connection.db).save(
+      applyTradeFill(open, fill("ord_g_out", "SELL", 90, now - 30_000), ctx)
+        .trade,
+    );
+
+    const res = await app.inject({ method: "GET", url: "/risk/guards" });
+    expect(res.statusCode).toBe(200);
+    const body = res.json<{
+      guards: Array<{ id: string; tripped: boolean }>;
+      overall: { trades: number; losses: number };
+    }>();
+    expect(body.guards.map((g) => g.id)).toEqual([
+      "dailyLoss",
+      "weeklyLoss",
+      "lossStreak",
+    ]);
+    expect(body.overall).toMatchObject({ trades: 1, losses: 1 });
   });
 
   it("aggregates per-strategy day stats, zero-filled (plan/06 §4)", async () => {

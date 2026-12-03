@@ -1,0 +1,5 @@
+dataset,basis,sessions,winning_session_share,longest_win_streak_observed,perm_streak_p95,perm_streak_max,prob_at_least_one_26_streak
+BTC_3m,gross_r,731,0.5157318741450069,10,13.0,19,1.1837272829682468e-05
+BTC_3m,net_r,731,0.12038303693570451,2,4.0,6,8.009096793922564e-22
+NIFTY_1h,gross_r,88,0.5681818181818182,6,10.0,19,1.613374705760909e-05
+NIFTY_1h,net_r,88,0.5,6,8.0,17,6.705522537231445e-07

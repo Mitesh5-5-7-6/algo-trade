@@ -18,11 +18,16 @@ const run = async () =>
   });
 
 describe("a replay's trail (6.1, D3)", () => {
-  /** Captured at 6e4464a, before the trail existed. */
+  /**
+   * Captured at 6e4464a, before the trail existed. Re-pinned at PLAN.md
+   * 14.42 for the manifest's sizing model "2" alone: with the label set back
+   * to "1" this same record hashes to the old 6a5a3d58…f6, so not a trade,
+   * decision or quantity moved.
+   */
   it("leaves the record and its fingerprint exactly as they were", async () => {
     const { fingerprint, record } = await run();
     expect(fingerprint).toBe(
-      "6a5a3d588bc01a2702967a3605b3f32ae90a1662cb6bbea41f56e6ac28bb76f6",
+      "fc63254c840f434ee5f70229ee2bec31e31d9793b9f88e135102a99e1be5e76c",
     );
     expect(record).not.toHaveProperty("trail");
   });

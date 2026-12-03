@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { EquityCurve } from "@/components/equity-curve";
+import { RiskGuardsPanel } from "@/components/risk-guards-panel";
 import { api, type OrderDateRange } from "@/lib/api-client";
 import { useDashboardData } from "@/lib/live";
 import { qk } from "@/lib/query-keys";
@@ -188,6 +189,8 @@ export default function PnlPage() {
           </span>
         </div>
       </div>
+
+      <RiskGuardsPanel strategyNames={strategyNames} />
 
       <div className="panel" style={{ marginBottom: 16 }}>
         <p className="panel-title">Session curve</p>

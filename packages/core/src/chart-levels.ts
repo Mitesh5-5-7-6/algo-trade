@@ -492,6 +492,12 @@ export interface ChartAnalysis {
   lines: ChartLine[];
   series: ChartSeries[];
   markers: ChartMarker[];
+  /**
+   * The trend at the last bar, in words (PLAN.md 14.40): the close against
+   * the EMA 20 and the EMA 20's slope over three bars — a description of
+   * the chart, never a signal. Null where no trend is read (an option).
+   */
+  trend: { direction: "UP" | "DOWN" | "SIDEWAYS"; label: string } | null;
   /** What could not be drawn, and why. */
   notes: string[];
 }
