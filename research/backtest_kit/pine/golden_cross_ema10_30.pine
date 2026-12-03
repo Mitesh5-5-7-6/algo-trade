@@ -1,0 +1,276 @@
+//@version=6
+// =====================================================================================================
+//  GOLDEN CROSS  (EMA 10 crosses EMA 30)  -  Pine Script copy of the rules in the Python backtest
+// =====================================================================================================
+//  RULES (same as the Python test, see run_skill3.py)
+//   - Signal on the CLOSE of a bar: fast EMA crosses the slow EMA (up = long, down = short).
+//   - The order is filled at the OPEN of the next bar.
+//   - Stop = 1.5 x ATR(14) from the signal close.  Target = 2R from the signal close (R = the stop distance).
+//   - One trade at a time.  At most 6 trades per day.  No new trade on the last bar of a day.
+//   - Flat at the close of the last bar of the day.
+//   - Everything is measured in R:  1R = distance from the real entry price to the stop.
+//
+//  HOW TO USE
+//   1. Open a normal candle chart (NOT Heikin Ashi), e.g. BINANCE:BTCUSDT or NSE:NIFTY, timeframe 1h.
+//   2. Pine Editor -> paste this file -> "Add to chart".
+//   3. Read the table on the chart.  Compare it with the Python numbers below.
+//   4. Dates: the script only looks at bars from "Start date". Indicators start fresh on that bar, like the Python
+//      test. TradingView only keeps a limited number of old bars (it depends on your plan). If the chart does not
+//      reach back to the start date, set the same later start date in both places.
+//
+//  PYTHON NUMBERS TO COMPARE (default settings, average R per trade, R = distance from entry to stop)
+//   symbol              trades   before costs   after LOW cost   after RETAIL cost   break-even cost per side
+//   BINANCE:BTCUSDT       539       +0.032         -0.095           -0.274                1.3 bp
+//   BINANCE:ETHUSDT       557       +0.018         -0.066           -0.184                1.1 bp
+//   NSE:NIFTY              90       +0.148         +0.065           +0.023                3.6 bp
+//   NSE:BANKNIFTY         112       +0.034         -0.035           -0.070                1.0 bp
+//   (costs per side: crypto 0.05% low / 0.12% retail, index 0.02% low / 0.03% retail)
+//   Same numbers, all rules and the "stop first" version: python_reference_for_tradingview.csv
+//
+//  WINDOW AND FILL RULE USED FOR THE PYTHON NUMBERS
+//   New trades only from 2024-12-02 00:00 UTC up to (not including) 2026-12-02 00:00 UTC, 1h candles. A trade that is
+//   open at the end date is followed to its exit. Only closed trades are counted. If stop and target are both inside
+//   one candle, TradingView's rule is used (open closer to the high = open-high-low-close, else open-low-high-close).
+//
+//  SMALL DIFFERENCES YOU MAY SEE (normal)
+//   - TradingView data is not byte-for-byte the same as the files used in Python (especially NSE index candles).
+//     One different candle can add or remove a trade.
+//   - Your chart may hold fewer than 2 years of 1h candles (it depends on your TradingView plan). Then the table covers
+//     less time. Set a later "Start date" here, and make Python use the same dates:
+//         python3 ref_tv_path.py --start YYYY-MM-DD
+//   - To compare trade by trade: set "Show the first N trades" to 10 and compare with python_first_trades_tv_path.csv.
+//
+//  Educational only. Not financial advice. Past results do not predict future results.
+// =====================================================================================================
+strategy("Golden Cross EMA 10/30 (same rules as the Python test)", shorttitle = "GC 10/30", overlay = true,
+     initial_capital = 10000000, pyramiding = 0, default_qty_type = strategy.fixed, default_qty_value = 1,
+     commission_type = strategy.commission.percent, commission_value = 0, slippage = 0,
+     margin_long = 100, margin_short = 100, max_labels_count = 100, max_lines_count = 100)
+
+// ---------------------------------------------------------------------------------------- inputs
+G1 = "Rules (same as the Python test)"
+G2 = "Date window"
+G3 = "Risk and costs (only for the result table)"
+G4 = "Display"
+
+fastLen = input.int(10, "Fast EMA length", minval = 2, group = G1)
+slowLen = input.int(30, "Slow EMA length", minval = 3, group = G1)
+atrLen = input.int(14, "ATR length", minval = 2, group = G1)
+stopAtr = input.float(1.5, "Stop distance (ATR)", minval = 0.1, step = 0.1, group = G1)
+rrTarget = input.float(2.0, "Target (R multiple)", minval = 0.2, step = 0.1, group = G1)
+maxPerDay = input.int(6, "Max trades per day", minval = 1, group = G1)
+minRiskAtr = input.float(0.5, "Skip trade if stop is closer than (ATR)", minval = 0.0, step = 0.1, group = G1)
+flatAtDayEnd = input.bool(true, "Close at the last bar of the day", group = G1)
+dirMode = input.string("Both", "Direction", options = ["Both", "Long only", "Short only"], group = G1)
+useHtf = input.bool(false, "Only trade with the daily trend (price vs daily EMA 20)", group = G1)
+
+startT = input.time(timestamp("02 Dec 2024 00:00 +0000"), "Start date (first bar used)", group = G2)
+endT = input.time(timestamp("02 Dec 2026 00:00 +0000"), "End date (new trades only before this date)", group = G2)
+splitT = input.time(timestamp("02 Dec 2025 00:00 +0000"), "Out-of-sample starts", group = G2)
+
+riskCash = input.float(1000.0, "Risk per trade (cash, sets the order size)", minval = 1.0, group = G3, tooltip = "The order size is rounded by TradingView. If you see fewer trades than expected, raise this number.")
+costPreset = input.string("Auto", "Cost preset", options = ["Auto", "Crypto", "Index", "Custom"], group = G3, tooltip = "Crypto = 0.05% low / 0.12% retail per side. Index = 0.02% low / 0.03% retail per side. Auto picks by symbol type.")
+customLow = input.float(0.05, "Custom LOW cost per side (%)", minval = 0.0, step = 0.01, group = G3)
+customRet = input.float(0.12, "Custom RETAIL cost per side (%)", minval = 0.0, step = 0.01, group = G3)
+
+showTable = input.bool(true, "Show result table", group = G4)
+logN = input.int(0, "Show the first N trades in a log table (0 = off)", minval = 0, maxval = 20, group = G4)
+
+// ---------------------------------------------------------------------------------------- window, ATR, EMAs
+bool inWin = time >= startT and time < endT
+var int wIdx = -1
+if inWin
+    wIdx += 1
+
+var float atrV = na
+var float prevC = na
+var float eF = na
+var float eS = na
+if inWin
+    float trV = na(prevC) ? high - low : math.max(high - low, math.abs(high - prevC), math.abs(low - prevC))
+    atrV := na(atrV) ? trV : atrV + (trV - atrV) / atrLen
+    prevC := close
+    eF := na(eF) ? close : eF + (close - eF) * 2.0 / (fastLen + 1)
+    eS := na(eS) ? close : eS + (close - eS) * 2.0 / (slowLen + 1)
+
+bool atrReady = inWin and wIdx >= atrLen - 1
+bool warm = inWin and wIdx >= math.max(slowLen, atrLen) + 50
+bool crossUp = ta.crossover(eF, eS)
+bool crossDn = ta.crossunder(eF, eS)
+
+// previous day's trend: sign(close - EMA20 of daily closes), known before today starts
+float htfBias = request.security(syminfo.tickerid, "D", math.sign(close - ta.ema(close, 20))[1], lookahead = barmerge.lookahead_on)
+
+// ---------------------------------------------------------------------------------------- day logic
+bool dayEnd = session.islastbar or dayofmonth(time_close) != dayofmonth(time) or dayofmonth(time + timeframe.in_seconds() * 1000) != dayofmonth(time)
+bool newDay = timeframe.change("D")
+var int tradesToday = 0
+if newDay
+    tradesToday := 0
+
+// ---------------------------------------------------------------------------------------- orders
+var array<int> pBar = array.new<int>()
+var array<float> pStop = array.new<float>()
+var array<float> pTgt = array.new<float>()
+var array<float> pAtr = array.new<float>()
+var float curStop = na
+var float curTgt = na
+
+float stopDist = stopAtr * atrV
+bool flat = strategy.position_size == 0
+bool canOpen = atrReady and warm and flat and not dayEnd and tradesToday < maxPerDay and stopDist >= minRiskAtr * atrV
+bool goLong = canOpen and crossUp and dirMode != "Short only" and (not useHtf or htfBias > 0)
+bool goShort = canOpen and crossDn and dirMode != "Long only" and (not useHtf or htfBias < 0)
+
+if goLong or goShort
+    float sgn = goLong ? 1.0 : -1.0
+    float stopPx = close - sgn * stopDist
+    float tgtPx = close + sgn * rrTarget * stopDist
+    float qty = riskCash / (stopDist * syminfo.pointvalue)
+    if goLong
+        strategy.entry("Long", strategy.long, qty = qty)
+        strategy.exit("Long exit", from_entry = "Long", stop = stopPx, limit = tgtPx)
+    else
+        strategy.entry("Short", strategy.short, qty = qty)
+        strategy.exit("Short exit", from_entry = "Short", stop = stopPx, limit = tgtPx)
+    tradesToday += 1
+    curStop := stopPx
+    curTgt := tgtPx
+    array.push(pBar, bar_index)
+    array.push(pStop, stopPx)
+    array.push(pTgt, tgtPx)
+    array.push(pAtr, atrV)
+
+if flatAtDayEnd and dayEnd and strategy.position_size != 0
+    strategy.close_all(comment = "day end", immediately = true)
+
+// ---------------------------------------------------------------------------------------- result table (in R)
+// stats array: 3 buckets (0 = all, 1 = before the split date, 2 = after it) x 9 fields
+NF = 9
+F_N = 0
+F_G = 1
+F_L = 2
+F_T = 3
+F_WG = 4
+F_WT = 5
+F_POS = 6
+F_NEG = 7
+F_K = 8
+var array<float> S = array.new<float>(27, 0.0)
+var int doneN = 0
+var int skipN = 0
+var int planPtr = 0
+var int loggedN = 0
+var float eqT = 0.0
+var float peakT = 0.0
+var float ddT = 0.0
+var array<string> logTxt = array.new<string>()
+
+bool isCrypto = syminfo.type == "crypto"
+string preset = costPreset == "Auto" ? (isCrypto ? "Crypto" : "Index") : costPreset
+float costLowPct = preset == "Crypto" ? 0.05 : preset == "Index" ? 0.02 : customLow
+float costRetPct = preset == "Crypto" ? 0.12 : preset == "Index" ? 0.03 : customRet
+
+int nClosed = strategy.closedtrades
+while doneN < nClosed
+    int ti = doneN
+    int eb = strategy.closedtrades.entry_bar_index(ti)
+    while planPtr < array.size(pBar) and array.get(pBar, planPtr) < eb - 1
+        planPtr += 1
+    bool matched = planPtr < array.size(pBar) and array.get(pBar, planPtr) == eb - 1
+    if matched
+        float sp = array.get(pStop, planPtr)
+        float tp = array.get(pTgt, planPtr)
+        float av = array.get(pAtr, planPtr)
+        float ep = strategy.closedtrades.entry_price(ti)
+        float xp = strategy.closedtrades.exit_price(ti)
+        bool isLong = strategy.closedtrades.size(ti) > 0
+        float risk = math.abs(ep - sp)
+        bool levelsOk = isLong ? (sp < ep and ep < tp) : (tp < ep and ep < sp)
+        if levelsOk and risk >= minRiskAtr * av
+            float g = (isLong ? 1.0 : -1.0) * (xp - ep) / risk
+            float kk = 2.0 * ep / risk
+            float nL = g - costLowPct / 100.0 * kk
+            float nT = g - costRetPct / 100.0 * kk
+            int bk = strategy.closedtrades.entry_time(ti) < splitT ? 1 : 2
+            for q = 0 to 1
+                int b = (q == 0 ? 0 : bk) * NF
+                array.set(S, b + F_N, array.get(S, b + F_N) + 1.0)
+                array.set(S, b + F_G, array.get(S, b + F_G) + g)
+                array.set(S, b + F_L, array.get(S, b + F_L) + nL)
+                array.set(S, b + F_T, array.get(S, b + F_T) + nT)
+                array.set(S, b + F_WG, array.get(S, b + F_WG) + (g > 0 ? 1.0 : 0.0))
+                array.set(S, b + F_WT, array.get(S, b + F_WT) + (nT > 0 ? 1.0 : 0.0))
+                array.set(S, b + F_POS, array.get(S, b + F_POS) + (nT > 0 ? nT : 0.0))
+                array.set(S, b + F_NEG, array.get(S, b + F_NEG) + (nT > 0 ? 0.0 : -nT))
+                array.set(S, b + F_K, array.get(S, b + F_K) + kk)
+            eqT += nT
+            peakT := math.max(peakT, eqT)
+            ddT := math.max(ddT, peakT - eqT)
+            if loggedN < logN
+                loggedN += 1
+                string tx = str.format_time(strategy.closedtrades.entry_time(ti), "yyyy-MM-dd HH:mm") + "|" + (isLong ? "long" : "short") + "|" + str.tostring(ep, "0.00") + "|" + str.tostring(xp, "0.00") + "|" + str.tostring(g, "0.000") + "|" + str.tostring(nT, "0.000")
+                array.push(logTxt, tx)
+        else
+            skipN += 1
+    doneN += 1
+
+f_txt(float x, string fmt) =>
+    na(x) ? "-" : str.tostring(x, fmt)
+
+f_bg(float x) =>
+    na(x) ? color.new(color.gray, 85) : x > 0 ? color.new(color.green, 70) : color.new(color.red, 70)
+
+var table tbl = table.new(position.top_right, 4, 12, border_width = 1, border_color = color.new(color.gray, 60))
+var table logTbl = table.new(position.bottom_right, 6, 22, border_width = 1, border_color = color.new(color.gray, 60))
+
+if barstate.islast and showTable
+    color hdr = color.new(color.blue, 70)
+    table.cell(tbl, 0, 0, "Golden cross, result in R", text_color = chart.fg_color, bgcolor = hdr, text_halign = text.align_left, text_size = size.small)
+    table.cell(tbl, 1, 0, "All", text_color = chart.fg_color, bgcolor = hdr, text_size = size.small)
+    table.cell(tbl, 2, 0, "Before split", text_color = chart.fg_color, bgcolor = hdr, text_size = size.small)
+    table.cell(tbl, 3, 0, "After split", text_color = chart.fg_color, bgcolor = hdr, text_size = size.small)
+    array<string> labels = array.from("Trades", "Win rate before costs", "Avg R before costs", "Avg R after LOW cost " + str.tostring(costLowPct, "0.00") + "%", "Avg R after RETAIL cost " + str.tostring(costRetPct, "0.00") + "%", "Win rate after retail cost", "Profit factor (retail)", "Max drawdown R (retail)", "Break-even cost per side (bp)", "Skipped (tiny risk or gap)")
+    for r = 0 to 9
+        table.cell(tbl, 0, r + 1, array.get(labels, r), text_color = chart.fg_color, text_halign = text.align_left, text_size = size.small)
+    for k = 0 to 2
+        int b = k * NF
+        float n = array.get(S, b + F_N)
+        float avgG = n > 0 ? array.get(S, b + F_G) / n : na
+        float avgL = n > 0 ? array.get(S, b + F_L) / n : na
+        float avgT = n > 0 ? array.get(S, b + F_T) / n : na
+        float wrG = n > 0 ? 100.0 * array.get(S, b + F_WG) / n : na
+        float wrT = n > 0 ? 100.0 * array.get(S, b + F_WT) / n : na
+        float negS = array.get(S, b + F_NEG)
+        float pf = negS > 0 ? array.get(S, b + F_POS) / negS : na
+        float kSum = array.get(S, b + F_K)
+        float beBp = kSum > 0 ? 10000.0 * array.get(S, b + F_G) / kSum : na
+        int c = k + 1
+        table.cell(tbl, c, 1, f_txt(n, "0"), text_color = chart.fg_color, text_size = size.small)
+        table.cell(tbl, c, 2, f_txt(wrG, "0.0") + (na(wrG) ? "" : "%"), text_color = chart.fg_color, text_size = size.small)
+        table.cell(tbl, c, 3, f_txt(avgG, "0.000"), text_color = chart.fg_color, bgcolor = f_bg(avgG), text_size = size.small)
+        table.cell(tbl, c, 4, f_txt(avgL, "0.000"), text_color = chart.fg_color, bgcolor = f_bg(avgL), text_size = size.small)
+        table.cell(tbl, c, 5, f_txt(avgT, "0.000"), text_color = chart.fg_color, bgcolor = f_bg(avgT), text_size = size.small)
+        table.cell(tbl, c, 6, f_txt(wrT, "0.0") + (na(wrT) ? "" : "%"), text_color = chart.fg_color, text_size = size.small)
+        table.cell(tbl, c, 7, f_txt(pf, "0.00"), text_color = chart.fg_color, text_size = size.small)
+        table.cell(tbl, c, 8, k == 0 ? f_txt(ddT, "0.0") : "", text_color = chart.fg_color, text_size = size.small)
+        table.cell(tbl, c, 9, f_txt(beBp, "0.00"), text_color = chart.fg_color, text_size = size.small)
+        table.cell(tbl, c, 10, k == 0 ? str.tostring(skipN) : "", text_color = chart.fg_color, text_size = size.small)
+    table.cell(tbl, 0, 11, "Window: " + str.format_time(startT, "yyyy-MM-dd", "UTC") + " to " + str.format_time(endT, "yyyy-MM-dd", "UTC") + "   split: " + str.format_time(splitT, "yyyy-MM-dd", "UTC"), text_color = color.gray, text_halign = text.align_left, text_size = size.tiny)
+
+if barstate.islast and logN > 0
+    array<string> heads = array.from("Entry time", "Side", "Entry", "Exit", "R before costs", "R retail")
+    for h = 0 to 5
+        table.cell(logTbl, h, 0, array.get(heads, h), text_color = chart.fg_color, bgcolor = color.new(color.blue, 70), text_size = size.tiny)
+    int nl = array.size(logTxt)
+    if nl > 0
+        for i = 0 to nl - 1
+            array<string> parts = str.split(array.get(logTxt, i), "|")
+            for h = 0 to 5
+                table.cell(logTbl, h, i + 1, array.get(parts, h), text_color = chart.fg_color, text_size = size.tiny)
+
+// ---------------------------------------------------------------------------------------- chart lines
+plot(inWin ? eF : na, "EMA fast", color = color.new(color.teal, 0), linewidth = 1)
+plot(inWin ? eS : na, "EMA slow", color = color.new(color.orange, 0), linewidth = 1)
+plot(strategy.position_size != 0 ? curStop : na, "Stop", color = color.new(color.red, 0), style = plot.style_linebr)
+plot(strategy.position_size != 0 ? curTgt : na, "Target", color = color.new(color.green, 0), style = plot.style_linebr)

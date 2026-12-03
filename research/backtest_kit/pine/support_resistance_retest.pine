@@ -1,0 +1,500 @@
+//@version=6
+// =====================================================================================================
+//  SUPPORT / RESISTANCE  BREAK AND RETEST  -  Pine Script copy of the rules in the Python backtest
+// =====================================================================================================
+//  RULES (same as the Python test, see levels.py -> sr_retest)
+//   1. ZigZag pivots: a swing high / low is confirmed when price reverses by "ZigZag size" x ATR(14).
+//      A pivot is only known on the bar that confirms it (no look-ahead).
+//   2. Zones: pivots (highs and lows together) that lie within "Zone width" x ATR are merged into one level.
+//      A zone is valid from the bar after it has "Min touches" pivots, and while its last touch is not too old.
+//   3. Break: the first CLOSE beyond a valid zone by "Break buffer" x ATR (from the other side).
+//   4. Retest: within "Retest window" bars a candle comes back to the zone (within "Retest tolerance" x ATR) and
+//      closes on the break side with a rejection body (close in the best 40% of the range, body in break direction).
+//   5. Entry at the OPEN of the next bar. Stop beyond the zone and the rejection candle (+0.25 ATR).
+//      Target = next valid zone (reward must be at least "Min RR" x risk), or a fixed R multiple.
+//   6. Max hold 48 bars, then exit at the close. One trade at a time.
+//   "Chase the break" = enter right after the break close, without waiting for the retest (the thing the skill
+//   says not to do). It is here so you can test that advice.
+//
+//  HOW TO USE
+//   1. Open a normal candle chart (NOT Heikin Ashi), e.g. BINANCE:BTCUSDT or NSE:NIFTY, timeframe 1h.
+//   2. Pine Editor -> paste this file -> "Add to chart".  Purple lines = valid zones near the price.
+//   3. Read the table on the chart.  Compare it with the Python numbers below.
+//   4. The script only looks at bars from "Start date" (indicators and zones start fresh there, like the Python test).
+//      TradingView keeps a limited number of old bars (it depends on your plan). If the chart does not reach back
+//      to the start date, set the same later start date in both places.
+//
+//  PYTHON NUMBERS TO COMPARE (default settings = Retest + Next zone, average R per trade)
+//   symbol              trades   before costs   after LOW cost   after RETAIL cost   break-even cost per side
+//   BINANCE:BTCUSDT       299       -0.049         -0.270           -0.579               -1.1 bp
+//   BINANCE:ETHUSDT       300       +0.039         -0.105           -0.306                1.4 bp
+//   NSE:NIFTY              58       +0.434         +0.295           +0.226                6.3 bp
+//   NSE:BANKNIFTY          45       +0.161         +0.053           -0.001                3.0 bp
+//   (costs per side: crypto 0.05% low / 0.12% retail, index 0.02% low / 0.03% retail)
+//   Index samples are tiny (45 to 58 trades). Do not read an edge into them.
+//   Same numbers for the other target and entry modes ("Fixed R", "Chase the break"): python_reference_for_tradingview.csv
+//
+//  WINDOW AND FILL RULE USED FOR THE PYTHON NUMBERS
+//   New trades only from 2024-12-02 00:00 UTC up to (not including) 2026-12-02 00:00 UTC, 1h candles. A trade that is
+//   open at the end date is followed to its exit. Only closed trades are counted. If stop and target are both inside
+//   one candle, TradingView's rule is used (open closer to the high = open-high-low-close, else open-low-high-close).
+//
+//  SMALL DIFFERENCES YOU MAY SEE (normal)
+//   - TradingView data is not byte-for-byte the same as the files used in Python (especially NSE index candles).
+//     One different candle can add or remove a trade.
+//   - The Python test skips a trade when the real fill (the next open) is already beyond the stop or the target, or
+//     leaves less than 0.5 ATR of risk. A Pine order cannot see the next open, so such a trade is still taken on the
+//     chart, but the table leaves it out (row "Skipped"). It happens after gaps (mostly overnight on NSE) and when the
+//     stop is very close.
+//   - Your chart may hold fewer than 2 years of 1h candles (it depends on your TradingView plan). Then the table covers
+//     less time. Set a later "Start date" here, and make Python use the same dates:
+//         python3 ref_tv_path.py --start YYYY-MM-DD
+//   - To compare trade by trade: set "Show the first N trades" to 10 and compare with python_first_trades_tv_path.csv.
+//
+//  Educational only. Not financial advice. Past results do not predict future results.
+// =====================================================================================================
+strategy("Support/Resistance break and retest (same rules as the Python test)", shorttitle = "SR retest", overlay = true,
+     initial_capital = 10000000, pyramiding = 0, default_qty_type = strategy.fixed, default_qty_value = 1,
+     commission_type = strategy.commission.percent, commission_value = 0, slippage = 0,
+     margin_long = 100, margin_short = 100, max_labels_count = 100, max_lines_count = 100)
+
+// ---------------------------------------------------------------------------------------- inputs
+G1 = "Rules (same as the Python test)"
+G2 = "Date window"
+G3 = "Risk and costs (only for the result table)"
+G4 = "Display"
+
+entryMode = input.string("Retest (skill rule)", "Entry mode", options = ["Retest (skill rule)", "Chase the break"], group = G1)
+tgtMode = input.string("Next zone", "Target (retest mode)", options = ["Next zone", "Fixed R"], group = G1)
+fixedRR = input.float(2.0, "Fixed R multiple (fixed target and chase)", minval = 0.2, step = 0.1, group = G1)
+minRR = input.float(2.0, "Min RR for the next-zone target", minval = 0.5, step = 0.1, group = G1)
+atrLen = input.int(14, "ATR length", minval = 2, group = G1)
+zzK = input.float(4.0, "ZigZag size (ATR)", minval = 0.5, step = 0.5, group = G1)
+zoneW = input.float(0.4, "Zone width (ATR)", minval = 0.05, step = 0.05, group = G1)
+minTouch = input.int(2, "Min touches for a valid zone", minval = 1, group = G1)
+brkBuf = input.float(0.25, "Break buffer (ATR)", minval = 0.0, step = 0.05, group = G1)
+retTol = input.float(0.25, "Retest tolerance (ATR)", minval = 0.0, step = 0.05, group = G1)
+retWin = input.int(12, "Retest window (bars)", minval = 1, group = G1)
+stopBuf = input.float(0.25, "Stop buffer beyond zone and candle (ATR)", minval = 0.0, step = 0.05, group = G1)
+chaseBuf = input.float(0.5, "Stop buffer beyond zone in chase mode (ATR)", minval = 0.0, step = 0.05, group = G1)
+maxHold = input.int(48, "Max hold (bars)", minval = 1, group = G1)
+lookback = input.int(1500, "Zone memory (bars since last touch)", minval = 10, group = G1)
+minRiskAtr = input.float(0.5, "Skip trade if stop is closer than (ATR)", minval = 0.0, step = 0.1, group = G1)
+useHtf = input.bool(false, "Only trade with the daily trend (price vs daily EMA 20)", group = G1)
+
+startT = input.time(timestamp("02 Dec 2024 00:00 +0000"), "Start date (first bar used)", group = G2)
+endT = input.time(timestamp("02 Dec 2026 00:00 +0000"), "End date (new trades only before this date)", group = G2)
+splitT = input.time(timestamp("02 Dec 2025 00:00 +0000"), "Out-of-sample starts", group = G2)
+
+riskCash = input.float(1000.0, "Risk per trade (cash, sets the order size)", minval = 1.0, group = G3, tooltip = "The order size is rounded by TradingView. If you see fewer trades than expected, raise this number.")
+costPreset = input.string("Auto", "Cost preset", options = ["Auto", "Crypto", "Index", "Custom"], group = G3, tooltip = "Crypto = 0.05% low / 0.12% retail per side. Index = 0.02% low / 0.03% retail per side. Auto picks by symbol type.")
+customLow = input.float(0.05, "Custom LOW cost per side (%)", minval = 0.0, step = 0.01, group = G3)
+customRet = input.float(0.12, "Custom RETAIL cost per side (%)", minval = 0.0, step = 0.01, group = G3)
+
+showTable = input.bool(true, "Show result table", group = G4)
+showZones = input.bool(true, "Draw valid zones near the price", group = G4)
+logN = input.int(0, "Show the first N trades in a log table (0 = off)", minval = 0, maxval = 20, group = G4)
+
+// ---------------------------------------------------------------------------------------- window and ATR
+bool inWin = time >= startT and time < endT
+var int wIdx = -1
+if inWin
+    wIdx += 1
+
+var float atrV = na
+var float prevC = na
+if inWin
+    float trV = na(prevC) ? high - low : math.max(high - low, math.abs(high - prevC), math.abs(low - prevC))
+    atrV := na(atrV) ? trV : atrV + (trV - atrV) / atrLen
+    prevC := close
+bool atrReady = inWin and wIdx >= atrLen - 1
+
+// previous day's trend: sign(close - EMA20 of daily closes), known before today starts
+float htfBias = request.security(syminfo.tickerid, "D", math.sign(close - ta.ema(close, 20))[1], lookahead = barmerge.lookahead_on)
+
+// ---------------------------------------------------------------------------------------- 1) causal ZigZag
+var int zTrend = 0
+var int hiI = na
+var float hiP = na
+var int loI = na
+var float loP = na
+var int candI = na
+var float candP = na
+var int pivCount = 0
+
+bool pivNew = false
+float pivPrice = na
+if atrReady
+    float thr = zzK * atrV
+    if zTrend == 0
+        if na(hiI)
+            hiI := wIdx
+            hiP := high
+            loI := wIdx
+            loP := low
+        else
+            if high > hiP
+                hiI := wIdx
+                hiP := high
+            if low < loP
+                loI := wIdx
+                loP := low
+        if hiP - loP >= thr
+            pivNew := true
+            if loI < hiI
+                pivPrice := loP
+                zTrend := 1
+                candI := hiI
+                candP := hiP
+            else
+                pivPrice := hiP
+                zTrend := -1
+                candI := loI
+                candP := loP
+    else if zTrend == 1
+        if high > candP
+            candI := wIdx
+            candP := high
+        else if candP - low >= thr
+            pivNew := true
+            pivPrice := candP
+            zTrend := -1
+            candI := wIdx
+            candP := low
+    else
+        if low < candP
+            candI := wIdx
+            candP := low
+        else if high - candP >= thr
+            pivNew := true
+            pivPrice := candP
+            zTrend := 1
+            candI := wIdx
+            candP := high
+
+// ---------------------------------------------------------------------------------------- 2) zones from pivots
+var array<float> zLv = array.new<float>()
+var array<int> zTc = array.new<int>()
+var array<int> zVs = array.new<int>()
+var array<int> zLa = array.new<int>()
+
+if pivNew
+    pivCount += 1
+    float wZone = zoneW * atrV
+    bool placed = false
+    int nZ0 = array.size(zLv)
+    if nZ0 > 0
+        for j = 0 to nZ0 - 1
+            if not placed and math.abs(array.get(zLv, j) - pivPrice) <= wZone
+                int tcj = array.get(zTc, j)
+                array.set(zLv, j, (array.get(zLv, j) * tcj + pivPrice) / (tcj + 1))
+                array.set(zTc, j, tcj + 1)
+                array.set(zLa, j, wIdx)
+                if tcj + 1 == minTouch and array.get(zVs, j) > wIdx
+                    array.set(zVs, j, wIdx)
+                placed := true
+    if not placed
+        array.push(zLv, pivPrice)
+        array.push(zTc, 1)
+        array.push(zLa, wIdx)
+        array.push(zVs, minTouch <= 1 ? wIdx : 1000000000)
+
+// ---------------------------------------------------------------------------------------- 3) max-hold exit
+// bars held = bars since the entry bar, the entry bar counts as bar 1 (same as the Python test)
+bool closingNow = false
+if strategy.position_size != 0
+    int heldBars = bar_index - strategy.opentrades.entry_bar_index(0) + 1
+    if heldBars >= maxHold
+        strategy.close_all(comment = "max hold", immediately = true)
+        closingNow := true
+
+// ---------------------------------------------------------------------------------------- 4) retest events and breaks -> trade idea
+var array<float> evLv = array.new<float>()
+var array<int> evDir = array.new<int>()
+var array<int> evExp = array.new<int>()
+
+int iSide = 0
+float iStop = na
+float iTgt = na
+bool longOk = not useHtf or htfBias > 0
+bool shortOk = not useHtf or htfBias < 0
+bool chase = entryMode == "Chase the break"
+int nZ = array.size(zLv)
+
+if atrReady and wIdx >= 1 and nZ > 0
+    // 4a) retest events (created by earlier breaks)
+    int nEv = array.size(evLv)
+    int wr = 0
+    if nEv > 0
+        for e = 0 to nEv - 1
+            float Lz = array.get(evLv, e)
+            int dEv = array.get(evDir, e)
+            int exE = array.get(evExp, e)
+            bool keepE = true
+            if wIdx > exE
+                keepE := false
+            else if dEv > 0
+                if close < Lz - brkBuf * atrV
+                    keepE := false
+                else
+                    float rng = high - low
+                    bool touched = low <= Lz + retTol * atrV
+                    bool reject = close > open and close > Lz and rng > 0 and (close - low) >= 0.6 * rng
+                    if touched and reject
+                        keepE := false
+                        if iSide == 0 and longOk
+                            float stp = math.min(low, Lz) - stopBuf * atrV
+                            float rsk = close - stp
+                            float tg = na
+                            if tgtMode == "Fixed R"
+                                tg := close + fixedRR * rsk
+                            else
+                                for j = 0 to nZ - 1
+                                    bool vOk = array.get(zVs, j) < wIdx and (wIdx - array.get(zLa, j)) < lookback
+                                    float Lj = array.get(zLv, j)
+                                    if vOk and Lj > close + 0.5 * atrV
+                                        tg := na(tg) ? Lj : math.min(tg, Lj)
+                            if rsk > 0 and not na(tg) and tg > close and (tg - close) / rsk >= minRR - 1e-9
+                                iSide := 1
+                                iStop := stp
+                                iTgt := tg
+            else
+                if close > Lz + brkBuf * atrV
+                    keepE := false
+                else
+                    float rng = high - low
+                    bool touched = high >= Lz - retTol * atrV
+                    bool reject = close < open and close < Lz and rng > 0 and (high - close) >= 0.6 * rng
+                    if touched and reject
+                        keepE := false
+                        if iSide == 0 and shortOk
+                            float stp = math.max(high, Lz) + stopBuf * atrV
+                            float rsk = stp - close
+                            float tg = na
+                            if tgtMode == "Fixed R"
+                                tg := close - fixedRR * rsk
+                            else
+                                for j = 0 to nZ - 1
+                                    bool vOk = array.get(zVs, j) < wIdx and (wIdx - array.get(zLa, j)) < lookback
+                                    float Lj = array.get(zLv, j)
+                                    if vOk and Lj < close - 0.5 * atrV
+                                        tg := na(tg) ? Lj : math.max(tg, Lj)
+                            if rsk > 0 and not na(tg) and tg < close and (close - tg) / rsk >= minRR - 1e-9
+                                iSide := -1
+                                iStop := stp
+                                iTgt := tg
+            if keepE
+                array.set(evLv, wr, Lz)
+                array.set(evDir, wr, dEv)
+                array.set(evExp, wr, exE)
+                wr += 1
+        while array.size(evLv) > wr
+            array.pop(evLv)
+            array.pop(evDir)
+            array.pop(evExp)
+
+    // 4b) new breaks: first close beyond a valid zone by the buffer
+    float cPrev = close[1]
+    for j = 0 to nZ - 1
+        bool vOk = array.get(zVs, j) < wIdx and (wIdx - array.get(zLa, j)) < lookback
+        float Lj = array.get(zLv, j)
+        if vOk and cPrev <= Lj + brkBuf * atrV and close > Lj + brkBuf * atrV
+            if chase
+                if iSide == 0 and longOk
+                    float stp = Lj - chaseBuf * atrV
+                    float rsk = close - stp
+                    if rsk > 0
+                        iSide := 1
+                        iStop := stp
+                        iTgt := close + fixedRR * rsk
+                break
+            else
+                array.push(evLv, Lj)
+                array.push(evDir, 1)
+                array.push(evExp, wIdx + retWin)
+    for j = 0 to nZ - 1
+        bool vOk = array.get(zVs, j) < wIdx and (wIdx - array.get(zLa, j)) < lookback
+        float Lj = array.get(zLv, j)
+        if vOk and cPrev >= Lj - brkBuf * atrV and close < Lj - brkBuf * atrV
+            if chase
+                if iSide == 0 and shortOk
+                    float stp = Lj + chaseBuf * atrV
+                    float rsk = stp - close
+                    if rsk > 0
+                        iSide := -1
+                        iStop := stp
+                        iTgt := close - fixedRR * rsk
+                break
+            else
+                array.push(evLv, Lj)
+                array.push(evDir, -1)
+                array.push(evExp, wIdx + retWin)
+
+// ---------------------------------------------------------------------------------------- 5) orders
+var array<int> pBar = array.new<int>()
+var array<float> pStop = array.new<float>()
+var array<float> pTgt = array.new<float>()
+var array<float> pAtr = array.new<float>()
+var float curStop = na
+var float curTgt = na
+
+bool flatNow = strategy.position_size == 0 or closingNow
+if iSide != 0 and flatNow and inWin
+    float qty = riskCash / (math.abs(close - iStop) * syminfo.pointvalue)
+    if iSide > 0
+        strategy.entry("Long", strategy.long, qty = qty)
+        strategy.exit("Long exit", from_entry = "Long", stop = iStop, limit = iTgt)
+    else
+        strategy.entry("Short", strategy.short, qty = qty)
+        strategy.exit("Short exit", from_entry = "Short", stop = iStop, limit = iTgt)
+    curStop := iStop
+    curTgt := iTgt
+    array.push(pBar, bar_index)
+    array.push(pStop, iStop)
+    array.push(pTgt, iTgt)
+    array.push(pAtr, atrV)
+
+// ---------------------------------------------------------------------------------------- result table (in R)
+// stats array: 3 buckets (0 = all, 1 = before the split date, 2 = after it) x 9 fields
+NF = 9
+F_N = 0
+F_G = 1
+F_L = 2
+F_T = 3
+F_WG = 4
+F_WT = 5
+F_POS = 6
+F_NEG = 7
+F_K = 8
+var array<float> S = array.new<float>(27, 0.0)
+var int doneN = 0
+var int skipN = 0
+var int planPtr = 0
+var int loggedN = 0
+var float eqT = 0.0
+var float peakT = 0.0
+var float ddT = 0.0
+var array<string> logTxt = array.new<string>()
+
+bool isCrypto = syminfo.type == "crypto"
+string preset = costPreset == "Auto" ? (isCrypto ? "Crypto" : "Index") : costPreset
+float costLowPct = preset == "Crypto" ? 0.05 : preset == "Index" ? 0.02 : customLow
+float costRetPct = preset == "Crypto" ? 0.12 : preset == "Index" ? 0.03 : customRet
+
+int nClosed = strategy.closedtrades
+while doneN < nClosed
+    int ti = doneN
+    int eb = strategy.closedtrades.entry_bar_index(ti)
+    while planPtr < array.size(pBar) and array.get(pBar, planPtr) < eb - 1
+        planPtr += 1
+    bool matched = planPtr < array.size(pBar) and array.get(pBar, planPtr) == eb - 1
+    if matched
+        float sp = array.get(pStop, planPtr)
+        float tp = array.get(pTgt, planPtr)
+        float av = array.get(pAtr, planPtr)
+        float ep = strategy.closedtrades.entry_price(ti)
+        float xp = strategy.closedtrades.exit_price(ti)
+        bool isLong = strategy.closedtrades.size(ti) > 0
+        float risk = math.abs(ep - sp)
+        bool levelsOk = isLong ? (sp < ep and ep < tp) : (tp < ep and ep < sp)
+        if levelsOk and risk >= minRiskAtr * av
+            float g = (isLong ? 1.0 : -1.0) * (xp - ep) / risk
+            float kk = 2.0 * ep / risk
+            float nL = g - costLowPct / 100.0 * kk
+            float nT = g - costRetPct / 100.0 * kk
+            int bk = strategy.closedtrades.entry_time(ti) < splitT ? 1 : 2
+            for q = 0 to 1
+                int b = (q == 0 ? 0 : bk) * NF
+                array.set(S, b + F_N, array.get(S, b + F_N) + 1.0)
+                array.set(S, b + F_G, array.get(S, b + F_G) + g)
+                array.set(S, b + F_L, array.get(S, b + F_L) + nL)
+                array.set(S, b + F_T, array.get(S, b + F_T) + nT)
+                array.set(S, b + F_WG, array.get(S, b + F_WG) + (g > 0 ? 1.0 : 0.0))
+                array.set(S, b + F_WT, array.get(S, b + F_WT) + (nT > 0 ? 1.0 : 0.0))
+                array.set(S, b + F_POS, array.get(S, b + F_POS) + (nT > 0 ? nT : 0.0))
+                array.set(S, b + F_NEG, array.get(S, b + F_NEG) + (nT > 0 ? 0.0 : -nT))
+                array.set(S, b + F_K, array.get(S, b + F_K) + kk)
+            eqT += nT
+            peakT := math.max(peakT, eqT)
+            ddT := math.max(ddT, peakT - eqT)
+            if loggedN < logN
+                loggedN += 1
+                string tx = str.format_time(strategy.closedtrades.entry_time(ti), "yyyy-MM-dd HH:mm") + "|" + (isLong ? "long" : "short") + "|" + str.tostring(ep, "0.00") + "|" + str.tostring(xp, "0.00") + "|" + str.tostring(g, "0.000") + "|" + str.tostring(nT, "0.000")
+                array.push(logTxt, tx)
+        else
+            skipN += 1
+    doneN += 1
+
+f_txt(float x, string fmt) =>
+    na(x) ? "-" : str.tostring(x, fmt)
+
+f_bg(float x) =>
+    na(x) ? color.new(color.gray, 85) : x > 0 ? color.new(color.green, 70) : color.new(color.red, 70)
+
+var table tbl = table.new(position.top_right, 4, 13, border_width = 1, border_color = color.new(color.gray, 60))
+var table logTbl = table.new(position.bottom_right, 6, 22, border_width = 1, border_color = color.new(color.gray, 60))
+var array<line> zLines = array.new<line>()
+
+if barstate.islast and showTable
+    color hdr = color.new(color.blue, 70)
+    table.cell(tbl, 0, 0, "Support/resistance, result in R", text_color = chart.fg_color, bgcolor = hdr, text_halign = text.align_left, text_size = size.small)
+    table.cell(tbl, 1, 0, "All", text_color = chart.fg_color, bgcolor = hdr, text_size = size.small)
+    table.cell(tbl, 2, 0, "Before split", text_color = chart.fg_color, bgcolor = hdr, text_size = size.small)
+    table.cell(tbl, 3, 0, "After split", text_color = chart.fg_color, bgcolor = hdr, text_size = size.small)
+    array<string> labels = array.from("Trades", "Win rate before costs", "Avg R before costs", "Avg R after LOW cost " + str.tostring(costLowPct, "0.00") + "%", "Avg R after RETAIL cost " + str.tostring(costRetPct, "0.00") + "%", "Win rate after retail cost", "Profit factor (retail)", "Max drawdown R (retail)", "Break-even cost per side (bp)", "Skipped (tiny risk or gap)", "Pivots / zones found")
+    for r = 0 to 10
+        table.cell(tbl, 0, r + 1, array.get(labels, r), text_color = chart.fg_color, text_halign = text.align_left, text_size = size.small)
+    for k = 0 to 2
+        int b = k * NF
+        float n = array.get(S, b + F_N)
+        float avgG = n > 0 ? array.get(S, b + F_G) / n : na
+        float avgL = n > 0 ? array.get(S, b + F_L) / n : na
+        float avgT = n > 0 ? array.get(S, b + F_T) / n : na
+        float wrG = n > 0 ? 100.0 * array.get(S, b + F_WG) / n : na
+        float wrT = n > 0 ? 100.0 * array.get(S, b + F_WT) / n : na
+        float negS = array.get(S, b + F_NEG)
+        float pf = negS > 0 ? array.get(S, b + F_POS) / negS : na
+        float kSum = array.get(S, b + F_K)
+        float beBp = kSum > 0 ? 10000.0 * array.get(S, b + F_G) / kSum : na
+        int c = k + 1
+        table.cell(tbl, c, 1, f_txt(n, "0"), text_color = chart.fg_color, text_size = size.small)
+        table.cell(tbl, c, 2, f_txt(wrG, "0.0") + (na(wrG) ? "" : "%"), text_color = chart.fg_color, text_size = size.small)
+        table.cell(tbl, c, 3, f_txt(avgG, "0.000"), text_color = chart.fg_color, bgcolor = f_bg(avgG), text_size = size.small)
+        table.cell(tbl, c, 4, f_txt(avgL, "0.000"), text_color = chart.fg_color, bgcolor = f_bg(avgL), text_size = size.small)
+        table.cell(tbl, c, 5, f_txt(avgT, "0.000"), text_color = chart.fg_color, bgcolor = f_bg(avgT), text_size = size.small)
+        table.cell(tbl, c, 6, f_txt(wrT, "0.0") + (na(wrT) ? "" : "%"), text_color = chart.fg_color, text_size = size.small)
+        table.cell(tbl, c, 7, f_txt(pf, "0.00"), text_color = chart.fg_color, text_size = size.small)
+        table.cell(tbl, c, 8, k == 0 ? f_txt(ddT, "0.0") : "", text_color = chart.fg_color, text_size = size.small)
+        table.cell(tbl, c, 9, f_txt(beBp, "0.00"), text_color = chart.fg_color, text_size = size.small)
+        table.cell(tbl, c, 10, k == 0 ? str.tostring(skipN) : "", text_color = chart.fg_color, text_size = size.small)
+        table.cell(tbl, c, 11, k == 0 ? str.tostring(pivCount) + " / " + str.tostring(array.size(zLv)) : "", text_color = chart.fg_color, text_size = size.small)
+    table.cell(tbl, 0, 12, "Window: " + str.format_time(startT, "yyyy-MM-dd", "UTC") + " to " + str.format_time(endT, "yyyy-MM-dd", "UTC") + "   split: " + str.format_time(splitT, "yyyy-MM-dd", "UTC"), text_color = color.gray, text_halign = text.align_left, text_size = size.tiny)
+
+if barstate.islast and logN > 0
+    array<string> heads = array.from("Entry time", "Side", "Entry", "Exit", "R before costs", "R retail")
+    for h = 0 to 5
+        table.cell(logTbl, h, 0, array.get(heads, h), text_color = chart.fg_color, bgcolor = color.new(color.blue, 70), text_size = size.tiny)
+    int nl = array.size(logTxt)
+    if nl > 0
+        for i = 0 to nl - 1
+            array<string> parts = str.split(array.get(logTxt, i), "|")
+            for h = 0 to 5
+                table.cell(logTbl, h, i + 1, array.get(parts, h), text_color = chart.fg_color, text_size = size.tiny)
+
+// ---------------------------------------------------------------------------------------- chart: zones near the price
+if barstate.islast and showZones
+    int nOld = array.size(zLines)
+    if nOld > 0
+        for i = 0 to nOld - 1
+            line.delete(array.get(zLines, i))
+        array.clear(zLines)
+    int nzz = array.size(zLv)
+    if nzz > 0 and not na(atrV)
+        for j = 0 to nzz - 1
+            bool vOk = array.get(zVs, j) < wIdx and (wIdx - array.get(zLa, j)) < lookback
+            float Lj = array.get(zLv, j)
+            if vOk and math.abs(Lj - close) <= 8.0 * atrV
+                array.push(zLines, line.new(bar_index - 80, Lj, bar_index, Lj, extend = extend.right, color = color.new(color.purple, 25), width = 1))
+
+plot(strategy.position_size != 0 ? curStop : na, "Stop", color = color.new(color.red, 0), style = plot.style_linebr)
+plot(strategy.position_size != 0 ? curTgt : na, "Target", color = color.new(color.green, 0), style = plot.style_linebr)

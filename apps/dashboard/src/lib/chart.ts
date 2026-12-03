@@ -1,6 +1,9 @@
 import {
   CHART_CPR_WIDTH_FINDINGS,
   CHART_LEVEL_VERDICTS,
+  CHART_PATTERN_KINDS,
+  CHART_PATTERN_NAMES,
+  CHART_PATTERN_VERDICTS,
   CHART_TRADE_VERDICTS,
   type ChartAnalysis,
 } from "@neelkanth/core";
@@ -136,6 +139,15 @@ export const CHART_GROUPS: readonly ChartGroup[] = [
     // said almost nothing about the next half hour (14.39).
     on: false,
   },
+  {
+    id: "chartPatterns",
+    label: "Chart patterns",
+    // Skill 1's eleven (PLAN.md 14.41): each drawn with its lines, stop,
+    // target and where it stands; the legend leads with what the test found.
+    families: CHART_PATTERN_KINDS,
+    color: "#5ec4d6",
+    on: true,
+  },
 ];
 
 /** Whether a family is drawn under the groups switched on. */
@@ -148,12 +160,7 @@ export function familyOn(family: string, on: ReadonlySet<string>): boolean {
 
 /** A marker's family names a pattern or a cross, not a level. */
 export function isPattern(family: string): boolean {
-  return (
-    family.endsWith(" candle") ||
-    family === "DOUBLE_TOP" ||
-    family === "DOUBLE_BOTTOM" ||
-    family.endsWith(" cross")
-  );
+  return family.endsWith(" candle") || family.endsWith(" cross");
 }
 
 /** The group's colour for a family. */
@@ -178,12 +185,9 @@ const PATTERN_FAMILIES = [
   "BEARISH_ENGULFING candle",
   "HAMMER candle",
   "SHOOTING_STAR candle",
-  "DOUBLE_TOP",
-  "DOUBLE_BOTTOM",
   "EMA9 x EMA21 cross",
 ] as const;
 
-/** The verdicts behind a group, from the generated 14.35 results. */
 /**
  * What 14.39 found for candles on 5-minute NIFTY and BANK NIFTY bars — the
  * reason the chart draws them as plain dots, never as up or down arrows.
@@ -191,8 +195,30 @@ const PATTERN_FAMILIES = [
 export const CANDLE_FINDING =
   "Over 14 months, candle patterns on 5-minute NIFTY and BANK NIFTY bars went the textbook way 44–57% of the time half an hour later — with the trend or against it — about a coin flip, and none paid for an option after costs. A hammer after a fall on NIFTY was followed by MORE fall: right 31% of the time on the test months (PLAN.md 14.39). They are names for shapes, not signals.";
 
+/** What 14.41 found for skill 1's chart patterns, all eleven together. */
+export const CHART_PATTERN_FINDING =
+  'Over 14 months of 5-minute NIFTY and BANK NIFTY bars, random walks built from the same bars drew each of these shapes about as often as the real market did (0.5–1.2 times as often; flags twice as often on the random ones). Bought as options after costs, all eleven together: profit factor 0.74 on the learn months and 1.05 on the test months for NIFTY, 0.96 and 1.19 for BANK NIFTY; not one pattern made money in both periods with significance (Holm p 1.000), with the trend filter, a 2:1 reward, a shorter flag target or the failed-break "trap" (PLAN.md 14.41). They mark shapes, not an edge.';
+
+/** The verdicts behind a group, from the generated 14.35 and 14.41 results. */
 export function verdictsFor(group: ChartGroup): Verdict[] {
   const out: Verdict[] = [];
+  if (group.id === "chartPatterns") {
+    out.push({
+      family: "Chart patterns",
+      proven: false,
+      text: CHART_PATTERN_FINDING,
+    });
+    for (const kind of CHART_PATTERN_KINDS) {
+      const v = CHART_PATTERN_VERDICTS[kind];
+      if (v !== undefined)
+        out.push({
+          family: CHART_PATTERN_NAMES[kind],
+          proven: v.tradable,
+          text: v.summary,
+        });
+    }
+    return out;
+  }
   if (group.id === "patterns")
     out.push({
       family: "Candle patterns",

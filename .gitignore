@@ -25,3 +25,12 @@ logs/
 *.log
 .DS_Store
 Thumbs.db
+
+# The Python backtest kit (PLAN.md 14.41): its code, result tables and notes
+# are kept; the downloaded data and the trade logs behind the tables are not
+# (research/backtest_kit/README.md says how to fetch and regenerate them).
+!research/backtest_kit/out/
+research/backtest_kit/data/
+research/backtest_kit/data_long/
+research/backtest_kit/out/*trades*.csv
+__pycache__/

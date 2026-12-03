@@ -185,3 +185,74 @@ describe("the chart says the trend, and names candles by it (PLAN.md 14.40)", ()
     ).toBeNull();
   });
 });
+
+describe("skill 1's chart patterns on the live chart (PLAN.md 14.41)", () => {
+  /**
+   * Yesterday a quiet wave; today a run-up, two equal peaks with a pullback
+   * between, then a fall through the pullback's low — a double top.
+   */
+  const days = (): ChartSession[] => {
+    const legs: Array<[number, number]> = [
+      [30, 300],
+      [12, 180],
+      [12, 300],
+      [20, -200],
+    ];
+    const closes = [26_000];
+    for (const [n, to] of legs) {
+      const from = closes.at(-1) ?? 26_000;
+      for (let i = 1; i <= n; i += 1)
+        closes.push(from + ((26_000 + to - from) * i) / n);
+    }
+    return [
+      session(30, 26_000),
+      {
+        date: "2026-12-01",
+        bars: closes.map((c, i): LevelBar => {
+          const o = i === 0 ? c : (closes[i - 1] ?? c);
+          return {
+            ts: at(2026, 11, 1, i),
+            open: o,
+            high: Math.max(o, c) + 2,
+            low: Math.min(o, c) - 2,
+            close: c,
+          };
+        }),
+      },
+    ];
+  };
+
+  it("marks the double top once, at the close through its neckline, with where it stands", () => {
+    const a = chartAnalysis("NSE:NIFTY50-INDEX", days(), true);
+    const marks = a.markers.filter((m) => m.family === "DOUBLE_TOP");
+    expect(marks).toHaveLength(1);
+    expect(marks[0]?.label).toBe(
+      // The day falls on to 25,800, past the measured move (~26,054).
+      "Double top: closed below the neckline — target reached",
+    );
+    expect(marks[0]?.direction).toBe(-1);
+  });
+
+  it("draws its neckline, stop and target as lines from today's bars", () => {
+    const sessions = days();
+    const a = chartAnalysis("NSE:NIFTY50-INDEX", sessions, true);
+    const lines = a.lines.filter((l) => l.family === "DOUBLE_TOP");
+    expect(lines.map((l) => l.label)).toEqual([
+      "Double top neckline",
+      "Double top stop",
+      "Double top target",
+    ]);
+    const first = sessions[1]?.bars[0]?.ts ?? 0;
+    for (const l of lines) expect(l.from.ts).toBeGreaterThanOrEqual(first);
+    const neckline = lines[0];
+    expect(neckline?.from.price).toBeCloseTo(26_178, 6);
+    // Stop just above the peaks (26,302), target the height below the neckline.
+    expect(lines[1]?.from.price).toBeGreaterThan(26_302);
+    expect(lines[2]?.from.price).toBeLessThan(26_178 - 100);
+  });
+
+  it("draws no patterns on an option's chart", () => {
+    const a = chartAnalysis("NSE:NIFTY26D0126000PE", days(), false);
+    expect(a.markers.filter((m) => m.family === "DOUBLE_TOP")).toEqual([]);
+  });
+});
