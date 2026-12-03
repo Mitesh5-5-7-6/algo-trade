@@ -95,3 +95,14 @@ describe("the live charts' helpers (PLAN.md 14.36)", () => {
     expect(optionToChart([], [])).toBeNull();
   });
 });
+
+describe("patterns on the chart (PLAN.md 14.40)", () => {
+  it("start switched off, and their legend says what the test found", () => {
+    const patterns = CHART_GROUPS.find((g) => g.id === "patterns");
+    expect(patterns?.on).toBe(false);
+    if (patterns === undefined) throw new Error("no patterns group");
+    const first = verdictsFor(patterns)[0];
+    expect(first?.proven).toBe(false);
+    expect(first?.text).toMatch(/coin flip/);
+  });
+});

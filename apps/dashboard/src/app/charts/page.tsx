@@ -190,6 +190,23 @@ function ChartPanel({
         {title}
         {data?.date != null && <span className="hint"> · {data.date}</span>}
       </p>
+      {data?.trend != null && (
+        <p className="hint">
+          Trend:{" "}
+          <span
+            className={
+              data.trend.direction === "DOWN"
+                ? "neg"
+                : data.trend.direction === "UP"
+                  ? "pos"
+                  : ""
+            }
+          >
+            {data.trend.label}
+          </span>{" "}
+          — what the chart shows so far, not a forecast.
+        </p>
+      )}
       {chart.isError && <p className="login-error">{message(chart.error)}</p>}
       <LiveChart
         symbol={symbol}

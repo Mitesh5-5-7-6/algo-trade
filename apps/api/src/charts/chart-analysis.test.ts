@@ -125,3 +125,63 @@ describe("trendlines on the live chart", () => {
     expect(support?.to.price).toBeCloseTo(106.75, 9);
   });
 });
+
+describe("the chart says the trend, and names candles by it (PLAN.md 14.40)", () => {
+  /** A day falling a little every bar, with a few bigger bars. */
+  const falling = (): ChartSession => ({
+    date: "2026-12-02",
+    bars: Array.from({ length: 40 }, (_, i): LevelBar => {
+      const o = 26_000 - i * 6;
+      const c = o - 5;
+      return {
+        ts: at(2026, 11, 2, i),
+        open: o,
+        high: o + 2,
+        low: c - 2,
+        close: c,
+      };
+    }),
+  });
+
+  it("reads a falling day as a downtrend below a falling EMA 20", () => {
+    const a = chartAnalysis("NSE:NIFTY50-INDEX", [falling()], true);
+    expect(a.trend?.direction).toBe("DOWN");
+    expect(a.trend?.label).toMatch(/^down — below a falling EMA 20/);
+  });
+
+  it("names a hammer in a downtrend for what it is, and ignores a tiny one", () => {
+    const day = falling();
+    const bars = [...day.bars];
+    const prev = bars[30];
+    const hammerTs = bars[31]?.ts;
+    const tinyTs = bars[35]?.ts;
+    if (prev === undefined || hammerTs === undefined || tinyTs === undefined)
+      throw new Error("the falling day is too short");
+    // A full-size hammer: a long lower wick, the body at the top.
+    bars[31] = {
+      ts: hammerTs,
+      open: prev.close - 1,
+      high: prev.close,
+      low: prev.close - 30,
+      close: prev.close - 0.5,
+    };
+    // A tiny one, a tenth of the usual range.
+    bars[35] = {
+      ts: tinyTs,
+      open: 25_789.6,
+      high: 25_789.7,
+      low: 25_788.6,
+      close: 25_789.65,
+    };
+    const a = chartAnalysis("NSE:NIFTY50-INDEX", [{ ...day, bars }], true);
+    const hammers = a.markers.filter((m) => m.family === "HAMMER candle");
+    expect(hammers.map((m) => m.ts)).toEqual([hammerTs]);
+    expect(hammers[0]?.label).toBe("Hammer in a downtrend");
+  });
+
+  it("reads no trend on an option's chart", () => {
+    expect(
+      chartAnalysis("NSE:NIFTY26D0826000PE", [falling()], false).trend,
+    ).toBeNull();
+  });
+});

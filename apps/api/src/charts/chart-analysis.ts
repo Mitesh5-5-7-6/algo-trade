@@ -67,6 +67,26 @@ function ema(closes: readonly number[], period: number): number[] {
   return out;
 }
 
+/** Wilder's ATR(14), bars oldest first. */
+function atrSeries(bars: readonly LevelBar[], period = 14): number[] {
+  const out: number[] = [];
+  let atr: number | null = null;
+  bars.forEach((b, i) => {
+    const prev = bars[i - 1];
+    const tr =
+      prev === undefined
+        ? b.high - b.low
+        : Math.max(
+            b.high - b.low,
+            Math.abs(b.high - prev.close),
+            Math.abs(b.low - prev.close),
+          );
+    atr = atr === null ? tr : (atr * (period - 1) + tr) / period;
+    out.push(atr);
+  });
+  return out;
+}
+
 const NAMES: Readonly<Record<string, string>> = {
   BULLISH_ENGULFING: "Bullish engulfing",
   BEARISH_ENGULFING: "Bearish engulfing",
@@ -95,6 +115,7 @@ export function chartAnalysis(
     lines: [],
     series: [],
     markers: [],
+    trend: null,
     notes: [],
   };
   if (today === undefined || today.bars.length === 0)
@@ -238,6 +259,36 @@ export function chartAnalysis(
     });
   }
 
+  // --- The trend, in words (PLAN.md 14.40): the close against the EMA 20
+  // and its slope over three bars — what the chart shows, not a signal ---
+  const e20 = ema(
+    allBars.map((b) => b.close),
+    20,
+  );
+  const atr = atrSeries(allBars);
+  const at = (j: number) => offset + j;
+  {
+    const j = bars.length - 1;
+    const e = e20[at(j)] ?? last.close;
+    const slope = e - (e20[at(j) - 3] ?? e);
+    const fromOpen = ((last.close / first.open - 1) * 100).toFixed(2);
+    out.trend =
+      last.close < e && slope < 0
+        ? {
+            direction: "DOWN",
+            label: `down — below a falling EMA 20 (${fromOpen}% on the day)`,
+          }
+        : last.close > e && slope > 0
+          ? {
+              direction: "UP",
+              label: `up — above a rising EMA 20 (${fromOpen}% on the day)`,
+            }
+          : {
+              direction: "SIDEWAYS",
+              label: `sideways — around a flat EMA 20 (${fromOpen}% on the day)`,
+            };
+  }
+
   // --- The noise area (Zarattini, Aziz & Barbon 2024) ---
   const history = sessions.slice(0, -1).map((x) => x.bars);
   const prevClose = prev?.bars.at(-1)?.close ?? first.open;
@@ -268,14 +319,28 @@ export function chartAnalysis(
   for (let j = 1; j < bars.length; j += 1) {
     const bar = bars[j];
     if (bar === undefined) continue;
+    // A candle counts only when the bar is at least half the recent average
+    // range — the rule the 14.39 test used; a tiny bar's shape is noise. Named
+    // with the trend it formed in: a hammer below a falling EMA 20 is not the
+    // textbook bottom (on NIFTY it was followed by more fall 69% of the time).
     const c = candlePatternAt(bars, j);
-    if (c !== null)
+    const big = bar.high - bar.low >= 0.5 * (atr[at(j)] ?? 0);
+    if (c !== null && big) {
+      const e = e20[at(j)] ?? bar.close;
+      const slope = e - (e20[at(j) - 3] ?? e);
+      const context =
+        bar.close < e && slope < 0
+          ? " in a downtrend"
+          : bar.close > e && slope > 0
+            ? " in an uptrend"
+            : "";
       out.markers.push({
         family: `${c.kind} candle`,
-        label: NAMES[c.kind] ?? c.kind,
+        label: `${NAMES[c.kind] ?? c.kind}${context}`,
         ts: bar.ts,
         direction: c.direction,
       });
+    }
     const pattern = doublePatternAt(bars, swings, j);
     // Marked once, at its first confirmation: price wobbling around the
     // neckline confirms the same two peaks again and again.

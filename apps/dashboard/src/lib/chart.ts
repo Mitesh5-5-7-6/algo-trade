@@ -132,7 +132,9 @@ export const CHART_GROUPS: readonly ChartGroup[] = [
     label: "Patterns",
     families: ["PATTERNS"],
     color: "#c9cde4",
-    on: true,
+    // Off by default (PLAN.md 14.40): on 5-minute index bars a candle's shape
+    // said almost nothing about the next half hour (14.39).
+    on: false,
   },
 ];
 
@@ -182,8 +184,21 @@ const PATTERN_FAMILIES = [
 ] as const;
 
 /** The verdicts behind a group, from the generated 14.35 results. */
+/**
+ * What 14.39 found for candles on 5-minute NIFTY and BANK NIFTY bars — the
+ * reason the chart draws them as plain dots, never as up or down arrows.
+ */
+export const CANDLE_FINDING =
+  "Over 14 months, candle patterns on 5-minute NIFTY and BANK NIFTY bars went the textbook way 44–57% of the time half an hour later — with the trend or against it — about a coin flip, and none paid for an option after costs. A hammer after a fall on NIFTY was followed by MORE fall: right 31% of the time on the test months (PLAN.md 14.39). They are names for shapes, not signals.";
+
 export function verdictsFor(group: ChartGroup): Verdict[] {
   const out: Verdict[] = [];
+  if (group.id === "patterns")
+    out.push({
+      family: "Candle patterns",
+      proven: false,
+      text: CANDLE_FINDING,
+    });
   const families = group.id === "patterns" ? PATTERN_FAMILIES : group.families;
   for (const family of families) {
     const level = CHART_LEVEL_VERDICTS[family];
