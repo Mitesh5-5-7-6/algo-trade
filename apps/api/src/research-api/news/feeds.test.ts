@@ -8,10 +8,15 @@ import {
   GENERAL_FEEDS,
   googleNewsUrl,
   HEAVYWEIGHT_FEEDS,
+  MORNING_READ_FEEDS,
   newsIdOf,
+  SECTION_FEEDS,
+  TOPIC_FEEDS,
+  TOPIC_QUERIES,
   toNewsItem,
   type Feed,
 } from "./feeds.js";
+import { parseRss } from "./rss.js";
 
 const fixture = (name: string): string =>
   readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
@@ -74,6 +79,73 @@ describe("the feeds", () => {
     expect(googleNewsUrl('"Larsen & Toubro" when:1d')).toContain(
       "q=%22Larsen%20%26%20Toubro%22%20when%3A1d",
     );
+  });
+
+  it("the section feeds are the eight of the design (20.12)", () => {
+    expect(SECTION_FEEDS.map((f) => f.id)).toEqual([
+      "et-economy",
+      "et-commodities",
+      "et-industry",
+      "et-forex",
+      "et-world",
+      "livemint-economy",
+      "livemint-companies",
+      "livemint-industry",
+    ]);
+    expect(SECTION_FEEDS.every((f) => f.kind === "section")).toBe(true);
+    expect(SECTION_FEEDS.find((f) => f.id === "et-forex")).toEqual({
+      id: "et-forex",
+      source: "economictimes",
+      url: "https://economictimes.indiatimes.com/markets/forex/rssfeeds/1150221130.cms",
+      kind: "section",
+    });
+    expect(SECTION_FEEDS.find((f) => f.id === "livemint-industry")).toEqual({
+      id: "livemint-industry",
+      source: "livemint",
+      url: "https://www.livemint.com/rss/industry",
+      kind: "section",
+    });
+  });
+
+  it("each section fixture parses to dated, titled items (20.12)", () => {
+    for (const name of [
+      ...SECTION_FEEDS.map((f) => `${f.id}.xml`),
+      "gnews-topic.xml",
+    ]) {
+      const items = parseRss(fixture(name));
+      expect(items.length, name).toBeGreaterThan(0);
+      for (const i of items) {
+        expect(i.title.trim(), name).not.toBe("");
+        expect(typeof i.publishedAt, `${name}: ${i.title}`).toBe("number");
+      }
+    }
+  });
+
+  it("topic feeds are Google News searches over the last day (20.12)", () => {
+    expect(TOPIC_FEEDS).toHaveLength(TOPIC_QUERIES.length);
+    expect(TOPIC_QUERIES).toHaveLength(28);
+    for (const f of TOPIC_FEEDS) {
+      expect(f.url).toContain("news.google.com/rss/search");
+      expect(f.url).toContain("when%3A1d");
+      expect(f).toMatchObject({ source: "google-news", kind: "topic" });
+      expect(f.id).toMatch(/^google-news:topic:[a-z0-9-]+$/);
+    }
+    expect(new Set(TOPIC_FEEDS.map((f) => f.id)).size).toBe(TOPIC_FEEDS.length);
+    expect(TOPIC_FEEDS.find((f) => f.id === "google-news:topic:crude-oil-price"))
+      .toEqual({
+        id: "google-news:topic:crude-oil-price",
+        source: "google-news",
+        url: googleNewsUrl("crude oil price when:1d"),
+        kind: "topic",
+      });
+  });
+
+  it("the morning read's feeds are the ones it read before (20.12)", () => {
+    expect([...MORNING_READ_FEEDS].sort()).toEqual(
+      [...GENERAL_FEEDS, ...HEAVYWEIGHT_FEEDS].map((f) => f.id).sort(),
+    );
+    for (const f of [...SECTION_FEEDS, ...TOPIC_FEEDS])
+      expect(MORNING_READ_FEEDS.has(f.id), f.id).toBe(false);
   });
 });
 
