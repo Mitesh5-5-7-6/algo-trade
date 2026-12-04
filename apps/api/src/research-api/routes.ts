@@ -1,9 +1,20 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { Db } from "mongodb";
 import { z } from "zod";
-import { istDateKey, istDayStart, isTradingDayIST } from "@neelkanth/core";
-import { DEFAULT_GLOBAL_SETTINGS, NewsItemsRepository } from "@neelkanth/db";
+import {
+  istDateKey,
+  istDayStart,
+  isTradingDayIST,
+  type FailingFeed,
+} from "@neelkanth/core";
+import {
+  DEFAULT_GLOBAL_SETTINGS,
+  MarketEventsRepository,
+  NewsItemsRepository,
+} from "@neelkanth/db";
 import { dayContextFor } from "./news/day-context.js";
+import { marketView } from "./news/market-view.js";
+import { readWindowStart } from "./news/morning-read.js";
 import { UnauthorizedError, ValidationError } from "../errors.js";
 import { OddsRefusal } from "../odds/refusal.js";
 import {
@@ -37,6 +48,11 @@ export interface ResearchRoutesDeps {
   symbolFiles?: () => Promise<{ fo: string; cm: string }>;
   /** Defaults to the shared NSE calendar file. */
   calendar?: TradingCalendar;
+  /**
+   * The feeds with no answer for over 30 minutes (PLAN.md 20.12), named on
+   * the News page; none when omitted.
+   */
+  failingFeeds?: (now: number) => FailingFeed[];
 }
 
 /**
@@ -96,13 +112,34 @@ const DateOrInstant = z.union([
   z.string().regex(/^\d{1,15}$/),
 ]);
 
-/** `GET /news?symbol=&from=&to=&limit=` — newest first, 200 at most. */
+/** `GET /events?from=&to=` — IST dates, both included (PLAN.md 20.12). */
+const EventsQuery = z
+  .object({
+    from: z.string().regex(DATE_KEY, "an IST date, YYYY-MM-DD").optional(),
+    to: z.string().regex(DATE_KEY, "an IST date, YYYY-MM-DD").optional(),
+  })
+  .strict();
+
+/** The Upcoming list's default span, and the longest one asked for. */
+const EVENTS_DEFAULT_DAYS = 30;
+const EVENTS_MAX_DAYS = 92;
+const DAY_MS = 86_400_000;
+
+/** The most headlines the market view reads from its window. */
+const MARKET_VIEW_LOAD = 5_000;
+
+/**
+ * `GET /news?symbol=&from=&to=&limit=` — newest first, 200 at most (50 when
+ * not asked); with `view=market`, the News page's market-moving view of a
+ * window instead (PLAN.md 20.12).
+ */
 const NewsQuery = z
   .object({
+    view: z.literal("market").optional(),
     symbol: z.string().min(1).optional(),
     from: DateOrInstant.optional(),
     to: DateOrInstant.optional(),
-    limit: z.coerce.number().int().min(1).max(200).default(50),
+    limit: z.coerce.number().int().min(1).max(200).optional(),
   })
   .strict();
 
@@ -253,17 +290,50 @@ export function registerResearchRoutes(
     );
   });
 
-  // The headlines kept, newest first: by heavyweight and window.
+  // The scheduled events of a date range (PLAN.md 20.12): today and the
+  // next 30 days when not asked, at most 92 days, by date then time.
+  app.get("/events", async (request) => {
+    const query = parse(EventsQuery, request.query);
+    const from = query.from ?? istDateKey(deps.now());
+    const to =
+      query.to ?? istDateKey(istDayStart(from) + EVENTS_DEFAULT_DAYS * DAY_MS);
+    const days = (istDayStart(to) - istDayStart(from)) / DAY_MS;
+    if (days < 0) throw new ValidationError(`from ${from} is after to ${to}`);
+    if (days > EVENTS_MAX_DAYS)
+      throw new ValidationError(
+        `${String(days)} days asked for; at most ${String(EVENTS_MAX_DAYS)}`,
+      );
+    return new MarketEventsRepository(deps.db).between(from, to);
+  });
+
+  // The headlines kept, newest first: by heavyweight and window. With
+  // view=market, the News page's view (PLAN.md 20.12): the window's
+  // market-moving headlines, one row per story, and how much was left out —
+  // from the previous weekday's 15:30 to now when not asked.
   app.get("/news", async (request) => {
     const query = parse(NewsQuery, request.query);
     const from =
       query.from === undefined ? undefined : instantOf(query.from, false);
     const to = query.to === undefined ? undefined : instantOf(query.to, true);
-    return new NewsItemsRepository(deps.db).find({
+    const news = new NewsItemsRepository(deps.db);
+    if (query.view === "market") {
+      if (query.symbol !== undefined || query.limit !== undefined)
+        throw new ValidationError(
+          "the market view reads a whole window: no symbol or limit",
+        );
+      const now = deps.now();
+      const window = {
+        from: from ?? readWindowStart(istDateKey(now)),
+        to: to ?? now + 1,
+      };
+      const items = await news.find({ ...window, limit: MARKET_VIEW_LOAD });
+      return marketView(items, window, deps.failingFeeds?.(now) ?? []);
+    }
+    return news.find({
       ...(query.symbol === undefined ? {} : { symbol: query.symbol }),
       ...(from === undefined ? {} : { from }),
       ...(to === undefined ? {} : { to }),
-      limit: query.limit,
+      limit: query.limit ?? 50,
     });
   });
 

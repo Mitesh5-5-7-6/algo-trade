@@ -1201,3 +1201,46 @@ table.data.greeks-table {
   font-size: 0.7rem;
   margin-top: 2px;
 }
+
+/* The News tab and the event banner (PLAN.md 20.12) */
+.panel.news-upcoming,
+.panel.news-headlines {
+  margin-bottom: 16px;
+}
+.news-past {
+  color: var(--text-muted);
+}
+.news-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.news-chips button.chip {
+  border: 0;
+  cursor: pointer;
+  font-family: inherit;
+}
+.news-table a,
+.news-upcoming a {
+  color: var(--text-primary);
+  text-decoration: none;
+}
+.news-table a:hover,
+.news-upcoming a:hover {
+  text-decoration: underline;
+}
+.event-banner {
+  display: block;
+  margin-bottom: 14px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(238, 182, 83, 0.4);
+  background: rgba(238, 182, 83, 0.08);
+  color: var(--amber);
+  text-decoration: none;
+  font-size: 13px;
+}
+.event-banner:hover {
+  text-decoration: underline;
+}

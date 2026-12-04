@@ -2,6 +2,8 @@ import type {
   AppliedLesson,
   ChartAnalysis,
   Lesson,
+  MarketEvent,
+  MarketNewsView,
   Order,
   Position,
   PreMarketCheck,
@@ -339,6 +341,13 @@ export const api = {
   /** A symbol's latest 5m session and what is drawn over it (PLAN.md 14.36). */
   chart: (symbol: string) =>
     apiFetch<ChartAnalysis>(`/chart?symbol=${encodeURIComponent(symbol)}`),
+  /** Scheduled events from one IST date to another, both included (PLAN.md 20.12). */
+  events: (from: string, to: string) =>
+    apiFetch<MarketEvent[]>(
+      `/research/events?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
+    ),
+  /** The market-moving headlines since the previous weekday's 15:30 (PLAN.md 20.12). */
+  marketNews: () => apiFetch<MarketNewsView>("/research/news?view=market"),
   /** The daily bars the scan can judge on, per symbol. */
   scanCoverage: () => apiFetch<ScanCoverage[]>("/research/scan/coverage"),
   /** The pre-open F&O scan for one trading day. A few seconds. */

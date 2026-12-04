@@ -5,6 +5,7 @@ import {
   DataProvenanceSchema,
   EntryMarketContextSchema,
   ExitReasonSchema,
+  MarketEventKindSchema,
   CandleSchema,
   ContextSnapshotSchema,
   EntityIdSchema,
@@ -57,6 +58,8 @@ export const EVENT_NAMES = [
   "TRADE_CARD",
   // The morning's pre-market check (PLAN.md 20.11).
   "PRE_MARKET_CHECK",
+  // A timed scheduled event 15 minutes away (PLAN.md 20.12).
+  "EVENT_REMINDER",
 ] as const;
 
 export const EventNameSchema = z.enum(EVENT_NAMES);
@@ -315,6 +318,21 @@ export const EVENT_PAYLOAD_SCHEMAS = {
    * Nothing in the order path subscribes.
    */
   PRE_MARKET_CHECK: PreMarketCheckSchema.extend({ mode: TradeModeSchema }),
+  /**
+   * A timed scheduled event about to happen (PLAN.md 20.12) — an RBI
+   * decision at its usual 10:00 — once per event per day. A reminder for
+   * the operator only: nothing in the order path subscribes (Phase 20 D3).
+   */
+  EVENT_REMINDER: z.object({
+    date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    time: z.string().regex(/^\d{2}:\d{2}$/),
+    kind: MarketEventKindSchema,
+    title: z.string().min(1),
+    timeBasis: z.enum(["USUAL", "ANNOUNCED"]),
+    minutesTo: z.number().int().min(0),
+    source: z.string().url(),
+    mode: TradeModeSchema,
+  }),
 } as const satisfies Record<EventName, z.ZodTypeAny>;
 
 export type EventPayload<N extends EventName> = z.infer<

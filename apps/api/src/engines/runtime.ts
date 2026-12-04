@@ -3,6 +3,7 @@ import type {
   BrokerConnectionState,
   Candle,
   CandleInterval,
+  MarketEvent,
   TradeMode,
   RiskLimits,
   RiskRules,
@@ -94,6 +95,7 @@ import { optionUnderlyingOf } from "../signals/trade-card.js";
 import { oddsForCard, type AskOdds } from "../signals/card-odds.js";
 import { cardWithGreeks } from "../signals/card-greeks.js";
 import { PreMarketDesk } from "../pre-market/pre-market-desk.js";
+import { EventReminderDesk } from "../pre-market/event-reminder-desk.js";
 import {
   expiryCloseTs,
   planExpirySettlements,
@@ -243,6 +245,13 @@ export async function startEngineRuntime(deps: {
    * morning read (PLAN.md 20.10). Absent, lessons needing it say "unknown".
    */
   fetchDayContext?: (date: string) => Promise<unknown>;
+  /**
+   * One date's scheduled events from the research service (PLAN.md 20.12),
+   * for the reminder 15 minutes before each timed one. Absent, no reminders.
+   */
+  fetchEvents?: (date: string) => Promise<MarketEvent[]>;
+  /** Whether a reminder was already delivered, so a restart does not resend it. */
+  reminderSent?: (dedupeKey: string) => Promise<boolean>;
   /**
    * FYERS quotes, up to 50 symbols a call, for the pre-market check (PLAN.md
    * 20.11). Absent — no FYERS broker — the check does not run.
@@ -735,6 +744,20 @@ export async function startEngineRuntime(deps: {
   preMarketChecks.ensureIndexes().catch((error: unknown) => {
     onError(error, { where: "preMarketChecks.ensureIndexes" });
   });
+
+  // --- Event reminders (PLAN.md 20.12) — off the order path ---
+  const eventReminderDesk =
+    deps.fetchEvents === undefined
+      ? null
+      : new EventReminderDesk({
+          readEvents: deps.fetchEvents,
+          publish: (reminder) =>
+            publish("EVENT_REMINDER", { ...reminder, mode: deps.mode }),
+          ...(deps.reminderSent === undefined
+            ? {}
+            : { alreadySent: deps.reminderSent }),
+          onError,
+        });
 
   // --- Risk Engine ---
   const riskPorts: RiskPorts = {
@@ -1842,6 +1865,7 @@ export async function startEngineRuntime(deps: {
       void lessonDesk.refreshDay(now);
       void lessonDesk.refreshLessons(now);
       void preMarketDesk?.tick(now, evaluation.phase);
+      void eventReminderDesk?.tick(now);
       // Once a minute: an expiry's own close settles what it left open.
       if (Math.floor(now / 60_000) !== settleMinute) {
         settleMinute = Math.floor(now / 60_000);

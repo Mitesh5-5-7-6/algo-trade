@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { MarketEventSchema, type MarketEvent } from "@neelkanth/core";
 import type { AskOdds } from "./card-odds.js";
 
 /** Statuses the hosting platform answers for a busy or restarting service. */
@@ -115,6 +117,36 @@ export function researchDayContextClient(options: {
         `day context: the research service answered ${String(response.status)}: ${JSON.stringify(body).slice(0, 200)}`,
       );
     return body;
+  };
+}
+
+/**
+ * One IST date's scheduled events (PLAN.md 20.12), for the event-reminder
+ * desk. Read off the order path, on the session tick; a malformed event is
+ * refused rather than reminded of.
+ */
+export function researchEventsClient(options: {
+  url: string;
+  token: string;
+  timeoutMs?: number;
+  fetch?: typeof globalThis.fetch;
+}): (date: string) => Promise<MarketEvent[]> {
+  const send = options.fetch ?? globalThis.fetch;
+  return async (date: string) => {
+    const url = new URL("/events", options.url);
+    url.searchParams.set("from", date);
+    url.searchParams.set("to", date);
+    const response = await send(url, {
+      headers: { authorization: `Bearer ${options.token}` },
+      signal: AbortSignal.timeout(options.timeoutMs ?? 30_000),
+    });
+    const text = await response.text().catch(() => "");
+    const body = parse(text, response);
+    if (response.status !== 200)
+      throw new Error(
+        `events: the research service answered ${String(response.status)}: ${JSON.stringify(body).slice(0, 200)}`,
+      );
+    return z.array(MarketEventSchema).parse(body);
   };
 }
 

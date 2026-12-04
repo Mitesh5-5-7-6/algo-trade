@@ -50,6 +50,8 @@ export interface FeedResult {
   read: number | null;
   /** Of those, how many were new. */
   kept: number;
+  /** Why it could not be read; set only when `read` is null (PLAN.md 20.12). */
+  error?: string;
 }
 
 /**
@@ -76,7 +78,12 @@ export async function collectFeed(
     };
   } catch (error) {
     deps.onError(error, { where: "newsCollector", feed: feed.id });
-    return { feed: feed.id, read: null, kept: 0 };
+    return {
+      feed: feed.id,
+      read: null,
+      kept: 0,
+      error: error instanceof Error ? error.message : String(error),
+    };
   }
 }
 

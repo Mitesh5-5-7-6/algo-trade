@@ -62,6 +62,7 @@ import { BrokerTokenWatch, type TokenLookup } from "./engines/token-watch.js";
 import {
   researchCheckpointOddsClient,
   researchDayContextClient,
+  researchEventsClient,
   researchOddsClient,
 } from "./signals/research-odds-client.js";
 import { createMorningStart } from "./broker/morning-start.js";
@@ -388,6 +389,13 @@ export async function bootstrap(
             url: config.RESEARCH_API_URL,
             token: config.RESEARCH_API_TOKEN,
           }),
+          // The day's timed events, reminded of 15 minutes before (20.12);
+          // the notification record keeps a restart from reminding twice.
+          fetchEvents: researchEventsClient({
+            url: config.RESEARCH_API_URL,
+            token: config.RESEARCH_API_TOKEN,
+          }),
+          reminderSent: (key: string) => notificationsRepo.wasSent(key),
         }),
     // Task 15.3: the bars a late feed missed. Its own limiter — never the
     // order path's — at one request every 1.5 s, under the 50 a minute
