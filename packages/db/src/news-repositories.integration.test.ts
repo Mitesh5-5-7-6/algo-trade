@@ -105,6 +105,36 @@ describe("NewsItemsRepository", () => {
   });
 });
 
+describe("NewsItemsRepository.find by feed (20.12)", () => {
+  it("find filters by feed, or by naming any heavyweight", async () => {
+    const repo = new NewsItemsRepository(connection.db);
+    await repo.insertMany([
+      item("gen", { publishedAt: 400, feed: "et-markets" }),
+      item("sec", { publishedAt: 300, feed: "et-economy" }),
+      item("hw", {
+        publishedAt: 200,
+        feed: "google-news:topic:bank-stocks-india",
+        symbols: ["NSE:HDFCBANK-EQ"],
+      }),
+      item("topic", { publishedAt: 100, feed: "google-news:topic:opec" }),
+    ]);
+    expect(
+      (
+        await repo.find({ feedsOrSymbols: ["et-markets"], limit: 10 })
+      ).map((n) => n.newsId),
+    ).toEqual(["gen", "hw"]);
+    expect(
+      (
+        await repo.find({
+          feedsOrSymbols: ["et-markets", "et-economy"],
+          from: 250,
+          limit: 10,
+        })
+      ).map((n) => n.newsId),
+    ).toEqual(["gen", "sec"]);
+  });
+});
+
 describe("MarketEventsRepository", () => {
   it("loads the calendar again without a second row", async () => {
     const repo = new MarketEventsRepository(connection.db);

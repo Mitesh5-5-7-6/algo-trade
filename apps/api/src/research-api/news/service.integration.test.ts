@@ -11,14 +11,18 @@ import {
 import {
   COLLECTIONS,
   DayContextsRepository,
+  NewsItemsRepository,
   type MongoConnection,
 } from "@neelkanth/db";
+import type { NewsItem } from "@neelkanth/core";
 import {
   closeProbe,
   probeMongo,
   type MongoProbe,
 } from "../../test-support/infra.js";
 import type { ResearchAi } from "../environment.js";
+import { FeedHealth } from "./feed-health.js";
+import { SECTION_FEEDS, TOPIC_FEEDS } from "./feeds.js";
 import type { ChatFn } from "./morning-read.js";
 import { NewsService } from "./service.js";
 
@@ -38,6 +42,9 @@ const fixture = (name: string): string =>
 
 /** Each URL answered from the fixture of its site. */
 function fakeFetch(url: string): Promise<string> {
+  const section = SECTION_FEEDS.find((f) => f.url === url);
+  if (section !== undefined)
+    return Promise.resolve(fixture(`${section.id}.xml`));
   if (url.includes("1977021501"))
     return Promise.resolve(fixture("et-markets.xml"));
   if (url.includes("2146842")) return Promise.resolve(fixture("et-stocks.xml"));
@@ -122,6 +129,8 @@ describe("NewsService on a scratch database", () => {
       ["et-stocks", 6],
       ["livemint-markets", 3],
       ["rbi-press", 2],
+      // The section feeds (20.12), each fixture five items.
+      ...SECTION_FEEDS.map((f) => [f.id, 5]),
     ]);
     const hw = await s.collectHeavyweights();
     // Every query answers with the same fixture: kept by the first, then seen.
@@ -129,13 +138,114 @@ describe("NewsService on a scratch database", () => {
     const count = await connection.db
       .collection(COLLECTIONS.newsItems)
       .countDocuments();
-    expect(count).toBe(5 + 6 + 3 + 2 + 3);
+    expect(count).toBe(
+      [...first, ...hw].reduce((sum, r) => sum + r.kept, 0),
+    );
+    expect(count).toBeGreaterThan(5 + 6 + 3 + 2 + 3);
     const again = await s.collectGeneral();
     expect(again.every((r) => r.kept === 0)).toBe(true);
     expect(
       await connection.db.collection(COLLECTIONS.newsItems).countDocuments(),
     ).toBe(count);
     expect(errors).toEqual([]);
+  });
+
+  it("the general job reads the section feeds too (20.12)", async () => {
+    const { s } = service();
+    await s.prepare();
+    const results = await s.collectGeneral();
+    for (const f of SECTION_FEEDS)
+      expect(results.find((r) => r.feed === f.id)?.read, f.id).toBe(5);
+    const etEconomy = await connection.db
+      .collection(COLLECTIONS.newsItems)
+      .countDocuments({ feed: "et-economy" });
+    expect(etEconomy).toBeGreaterThan(0);
+  });
+
+  it("a topic query that failed is skipped until an hour has passed (20.12)", async () => {
+    let clock = NOW;
+    const health = new FeedHealth();
+    const s = new NewsService({
+      db: connection.db,
+      now: () => clock,
+      ai: AI,
+      onError: () => undefined,
+      fetchText: (url) =>
+        url.includes("crude%20oil")
+          ? Promise.reject(new Error("GET news.google.com answered 429"))
+          : Promise.resolve(fixture("gnews-topic.xml")),
+      sleep: () => Promise.resolve(),
+      feedHealth: health,
+    });
+    const crude = "google-news:topic:crude-oil-price";
+    const first = await s.collectTopics();
+    expect(first).toHaveLength(TOPIC_FEEDS.length);
+    expect(first.find((r) => r.feed === crude)).toMatchObject({
+      read: null,
+      error: "GET news.google.com answered 429",
+    });
+    clock = NOW + 30 * 60_000;
+    const second = await s.collectTopics();
+    expect(second).toHaveLength(TOPIC_FEEDS.length - 1);
+    expect(second.some((r) => r.feed === crude)).toBe(false);
+    expect(health.failing(clock).map((f) => f.feed)).toEqual([]);
+    clock = NOW + 60 * 60_000;
+    const third = await s.collectTopics();
+    expect(third.some((r) => r.feed === crude)).toBe(true);
+    expect(health.failing(clock)).toEqual([
+      { feed: crude, since: NOW, error: "GET news.google.com answered 429" },
+    ]);
+  });
+
+  it("the morning read reads its own feeds and any heavyweight headline (20.12)", async () => {
+    const at = Date.parse("2026-11-30T08:00:00+05:30");
+    const headline = (
+      newsId: string,
+      feed: string,
+      title: string,
+      symbols: string[] = [],
+    ): NewsItem => ({
+      newsId,
+      source: feed.startsWith("google-news") ? "google-news" : "economictimes",
+      feed,
+      url: `https://example.org/${newsId}`,
+      title,
+      publishedAt: at,
+      ingestedAt: at,
+      symbols,
+      topics: [],
+    });
+    await new NewsItemsRepository(connection.db).insertMany([
+      headline("a000000000000001", "et-markets", "Nifty set for a flat open"),
+      headline(
+        "a000000000000002",
+        "google-news:topic:bank-stocks-india",
+        "HDFC Bank shares rise after loan growth update",
+        ["NSE:HDFCBANK-EQ"],
+      ),
+      headline(
+        "a000000000000003",
+        "google-news:topic:crude-oil-price",
+        "Brent crude climbs on supply worries",
+      ),
+      headline("a000000000000004", "et-economy", "GST collections rise 8%"),
+    ]);
+    let shown = "";
+    const chat = vi.fn<ChatFn>(({ user }) => {
+      shown = user;
+      return Promise.resolve({
+        model: "gemini-test",
+        text: JSON.stringify({ flags: [], stockTone: [] }),
+      });
+    });
+    const { s } = service(chat);
+    await s.prepare();
+    const read = await s.morningRead("2026-11-30");
+    expect(read?.headlinesRead).toBe(2);
+    expect(shown).toContain("Nifty set for a flat open");
+    expect(shown).toContain("HDFC Bank shares rise");
+    expect(shown).not.toContain("Brent crude");
+    expect(shown).not.toContain("GST collections");
   });
 
   it("backfills the overnight moves first, then reads five days", async () => {

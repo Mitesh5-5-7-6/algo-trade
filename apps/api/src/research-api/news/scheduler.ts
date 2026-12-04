@@ -8,7 +8,10 @@ import type { ErrorSink } from "./collector.js";
  * retried every minute, and a job still running is never started twice.
  *
  *   general        every 10 min 07:00-16:00 on weekdays, hourly otherwise
+ *                  and every 2 min inside an event window (PLAN.md 20.12)
  *   heavyweights   every 30 min 07:00-16:00 on weekdays (Google News)
+ *   topics         every 30 min 07:00-16:00 on weekdays, hourly otherwise
+ *                  (Google News topic searches, PLAN.md 20.12)
  *   overnight      once a weekday, from 08:00 (Yahoo; a later start catches up)
  *   morningRead    once a weekday, from 08:40 until 15:30 (skipped by the job
  *                  when the date already has a read, so a restart re-reads nothing)
@@ -16,6 +19,7 @@ import type { ErrorSink } from "./collector.js";
 export const JOBS = [
   "general",
   "heavyweights",
+  "topics",
   "overnight",
   "morningRead",
 ] as const;
@@ -27,14 +31,23 @@ const OVERNIGHT_FROM = 8 * 60;
 const READ_FROM = 8 * 60 + 40;
 const READ_TO = 15 * 60 + 30;
 
-/** The slot a job is in at `now`, or null when it does not run then. */
-export function slotFor(job: JobName, now: number): string | null {
+/**
+ * The slot a job is in at `now`, or null when it does not run then. Inside
+ * an event window the general feeds take 2-minute slots.
+ */
+export function slotFor(
+  job: JobName,
+  now: number,
+  inEventWindow = false,
+): string | null {
   const date = istDateKey(now);
   const minute = minuteOfDayIST(now);
   const weekday = !isWeekendIST(date);
   const hours = weekday && minute >= MARKET_FROM && minute < MARKET_TO;
   switch (job) {
     case "general":
+      if (inEventWindow)
+        return `general:${date}:e${String(Math.floor(minute / 2) * 2)}`;
       return hours
         ? `general:${date}:m${String(Math.floor(minute / 10) * 10)}`
         : `general:${date}:h${String(Math.floor(minute / 60))}`;
@@ -42,6 +55,10 @@ export function slotFor(job: JobName, now: number): string | null {
       return hours
         ? `heavyweights:${date}:m${String(Math.floor(minute / 30) * 30)}`
         : null;
+    case "topics":
+      return hours
+        ? `topics:${date}:m${String(Math.floor(minute / 30) * 30)}`
+        : `topics:${date}:h${String(Math.floor(minute / 60))}`;
     case "overnight":
       return weekday && minute >= OVERNIGHT_FROM ? `overnight:${date}` : null;
     case "morningRead":
@@ -56,6 +73,8 @@ export interface SchedulerDeps {
   now: () => number;
   onError: ErrorSink;
   tickMs?: number;
+  /** Whether `now` is inside a timed event's window; never, when absent. */
+  inEventWindow?: (now: number) => boolean;
 }
 
 /** One minute tick, one attempt per job per slot. */
@@ -73,7 +92,11 @@ export class NewsScheduler {
     const started: Promise<void>[] = [];
     for (const job of JOBS) {
       if (this.stopped) break;
-      const slot = slotFor(job, now);
+      const slot = slotFor(
+        job,
+        now,
+        job === "general" && this.deps.inEventWindow?.(now) === true,
+      );
       if (slot === null || this.lastSlot.get(job) === slot) continue;
       if (this.inFlight.has(job)) continue;
       this.lastSlot.set(job, slot);

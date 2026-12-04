@@ -18,7 +18,15 @@ import {
   type FetchText,
 } from "./collector.js";
 import { buildDayContext } from "./day-context.js";
-import { GENERAL_FEEDS, HEAVYWEIGHT_FEEDS } from "./feeds.js";
+import { eventWindows, inWindow, type EventWindow } from "./event-windows.js";
+import { FeedHealth } from "./feed-health.js";
+import {
+  GENERAL_FEEDS,
+  HEAVYWEIGHT_FEEDS,
+  MORNING_READ_FEEDS,
+  SECTION_FEEDS,
+  TOPIC_FEEDS,
+} from "./feeds.js";
 import { loadMarketEvents, seedMarketEvents } from "./market-events.js";
 import {
   readWindowStart,
@@ -41,6 +49,11 @@ export interface NewsServiceDeps {
   fetchText?: FetchText;
   chat?: ChatFn;
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * Each feed's last attempts (PLAN.md 20.12): shared with the routes, which
+   * name a failing feed on the News page. One is made when none is given.
+   */
+  feedHealth?: FeedHealth;
 }
 
 /**
@@ -52,10 +65,15 @@ export class NewsService {
   private readonly news: NewsItemsRepository;
   private readonly fetch: FetchText;
   private scheduler: NewsScheduler | null = null;
+  readonly health: FeedHealth;
+  /** The timed events' windows of `windowsDate`, read once a day. */
+  private windows: EventWindow[] = [];
+  private windowsDate: string | null = null;
 
   constructor(private readonly deps: NewsServiceDeps) {
     this.news = new NewsItemsRepository(deps.db);
     this.fetch = deps.fetchText ?? ((url) => defaultFetchText(url));
+    this.health = deps.feedHealth ?? new FeedHealth();
   }
 
   private info(detail: Record<string, unknown>, message: string): void {
@@ -69,11 +87,11 @@ export class NewsService {
     return seedMarketEvents(loadMarketEvents(), (e) => events.upsert(e));
   }
 
-  private collect(
+  private async collect(
     feeds: Parameters<typeof collectFeeds>[0],
     spacingMs: number,
   ): Promise<FeedResult[]> {
-    return collectFeeds(feeds, {
+    const results = await collectFeeds(feeds, {
       fetchText: this.fetch,
       keep: (items) => this.news.insertMany(items),
       now: this.deps.now,
@@ -82,12 +100,55 @@ export class NewsService {
       ...(this.deps.sleep === undefined ? {} : { sleep: this.deps.sleep }),
       stopped: () => this.scheduler?.isStopped === true,
     });
+    const now = this.deps.now();
+    for (const result of results) this.health.record(result, now);
+    return results;
   }
 
-  /** One pass of the general feeds. */
+  /**
+   * Today's event windows, read again when the IST date has changed. A
+   * failed read leaves none, so the feeds keep their usual pace.
+   */
+  private async loadWindows(): Promise<void> {
+    const today = istDateKey(this.deps.now());
+    if (this.windowsDate === today) return;
+    try {
+      const events = await new MarketEventsRepository(this.deps.db).onDate(
+        today,
+      );
+      this.windows = eventWindows(events, today);
+      this.windowsDate = today;
+    } catch (error) {
+      this.windows = [];
+      this.deps.onError(error, { where: "eventWindows", date: today });
+    }
+  }
+
+  /** Whether `now` is within 15 minutes before to 30 after a timed event today. */
+  inEventWindow(now: number): boolean {
+    return this.windowsDate === istDateKey(now) && inWindow(this.windows, now);
+  }
+
+  /** One pass of the general and section feeds. */
   async collectGeneral(): Promise<FeedResult[]> {
-    const results = await this.collect(GENERAL_FEEDS, 0);
+    await this.loadWindows();
+    const results = await this.collect([...GENERAL_FEEDS, ...SECTION_FEEDS], 0);
     this.info({ results }, "news: general feeds read");
+    return results;
+  }
+
+  /**
+   * One pass of the Google News topic searches, 2 s apart; a query whose
+   * last attempt failed is skipped until an hour has passed (PLAN.md 20.12).
+   */
+  async collectTopics(): Promise<FeedResult[]> {
+    const now = this.deps.now();
+    const due = TOPIC_FEEDS.filter((f) => this.health.due(f.id, now));
+    const results = await this.collect(due, GOOGLE_SPACING_MS);
+    this.info(
+      { results, skipped: TOPIC_FEEDS.length - due.length },
+      "news: topic queries read",
+    );
     return results;
   }
 
@@ -147,6 +208,8 @@ export class NewsService {
     const items = await this.news.find({
       from: readWindowStart(date),
       to: now + 1,
+      // The feeds it read before 20.12, and any headline naming a heavyweight.
+      feedsOrSymbols: [...MORNING_READ_FEEDS],
       limit: READ_LOAD_LIMIT,
     });
     const read = await runMorningRead({
@@ -187,18 +250,22 @@ export class NewsService {
     }
   }
 
-  /** The minute-tick scheduler over the four jobs, started. */
+  /** The minute-tick scheduler over the five jobs, started. */
   startScheduler(): NewsScheduler {
     if (this.scheduler !== null) return this.scheduler;
     this.scheduler = new NewsScheduler({
       now: this.deps.now,
       onError: this.deps.onError,
+      inEventWindow: (now) => this.inEventWindow(now),
       jobs: {
         general: async () => {
           await this.collectGeneral();
         },
         heavyweights: async () => {
           await this.collectHeavyweights();
+        },
+        topics: async () => {
+          await this.collectTopics();
         },
         overnight: async () => {
           await this.updateOvernight();

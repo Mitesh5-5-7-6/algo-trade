@@ -228,6 +228,7 @@ describe("collectFeed and collectFeeds", () => {
       feed: "et-markets",
       read: null,
       kept: 0,
+      error: "GET x answered 403", // collectFeed says why (20.12)
     });
     expect(errors).toHaveLength(1);
     expect(errors[0]?.[1]).toEqual({
