@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { researchOddsClient } from "./research-odds-client.js";
+import {
+  researchEventsClient,
+  researchOddsClient,
+} from "./research-odds-client.js";
 import type { OddsBody } from "./card-odds.js";
 
 const BODY: OddsBody = {
@@ -93,5 +96,59 @@ describe("researchOddsClient", () => {
       status: 400,
       body: { error: { message: "bad plan" } },
     });
+  });
+});
+
+describe("researchEventsClient (20.12)", () => {
+  const event = {
+    date: "2026-12-04",
+    kind: "RBI_POLICY",
+    title: "RBI MPC policy decision",
+    symbols: [],
+    source: "https://www.rbi.org.in/x",
+    time: "10:00",
+    timeBasis: "USUAL",
+    timeSource: "https://www.newsonair.gov.in/x",
+  };
+  const answering = (status: number, body: string) => () =>
+    Promise.resolve(new Response(body, { status }));
+
+  it("asks for one date and parses the events", async () => {
+    const seen: { url: string; auth: string | null }[] = [];
+    const read = researchEventsClient({
+      url: "https://research.example",
+      token: "t",
+      fetch: (url, init) => {
+        seen.push({
+          url: url instanceof Request ? url.url : url.toString(),
+          auth: new Headers(init?.headers).get("authorization"),
+        });
+        return Promise.resolve(
+          new Response(JSON.stringify([event]), { status: 200 }),
+        );
+      },
+    });
+    expect(await read("2026-12-04")).toEqual([event]);
+    expect(seen).toEqual([
+      {
+        url: "https://research.example/events?from=2026-12-04&to=2026-12-04",
+        auth: "Bearer t",
+      },
+    ]);
+  });
+
+  it("refuses a malformed event and says when the service is down", async () => {
+    const bad = researchEventsClient({
+      url: "https://research.example",
+      token: "t",
+      fetch: answering(200, JSON.stringify([{ ...event, time: "10am" }])),
+    });
+    await expect(bad("2026-12-04")).rejects.toThrow();
+    const down = researchEventsClient({
+      url: "https://research.example",
+      token: "t",
+      fetch: answering(502, "<html>bad gateway</html>"),
+    });
+    await expect(down("2026-12-04")).rejects.toThrow(/answered 502/);
   });
 });

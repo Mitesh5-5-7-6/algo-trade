@@ -62,6 +62,10 @@ const inr = (value: number): string =>
 const signedInr = (value: number): string =>
   `${value < 0 ? "-" : "+"}${inr(Math.abs(value))}`;
 
+/** The once-a-day key of an event reminder (PLAN.md 20.12). */
+export const reminderKey = (date: string, kind: string, time: string): string =>
+  `reminder:${date}:${kind}:${time}`;
+
 export async function subscribeCatalogue(deps: CatalogueDeps): Promise<void> {
   const windowMs = deps.windowMs ?? 60_000;
   const riskBurst = deps.riskBurst ?? 5;
@@ -182,7 +186,7 @@ export async function subscribeCatalogue(deps: CatalogueDeps): Promise<void> {
       mode: deps.mode,
       title: `${payload.title} at ${payload.time}${usual ? " (usually)" : ""} — in ${String(payload.minutesTo)} min`,
       body: `${usual ? "Its usual time, not one announced for this meeting. " : ""}Source: ${payload.source}`,
-      dedupeKey: `reminder:${payload.date}:${payload.kind}:${payload.time}`,
+      dedupeKey: reminderKey(payload.date, payload.kind, payload.time),
       chat: "operations",
     });
   });
