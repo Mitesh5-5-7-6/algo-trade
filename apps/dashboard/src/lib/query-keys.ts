@@ -24,6 +24,9 @@ export const qk = {
   // Research data, not trading state: no socket event invalidates it.
   oddsCoverage: ["research", "odds", "coverage"] as const,
   scanCoverage: ["research", "scan", "coverage"] as const,
+  // The News page and the event banner (PLAN.md 20.12), polled each minute.
+  events: ["research", "events"] as const,
+  marketNews: ["research", "news"] as const,
   tradeCards: ["trade-cards"] as const,
   preMarket: ["pre-market"] as const,
   chart: (symbol: string) => ["chart", symbol] as const,
