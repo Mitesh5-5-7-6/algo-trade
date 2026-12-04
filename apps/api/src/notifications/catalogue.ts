@@ -170,6 +170,22 @@ export async function subscribeCatalogue(deps: CatalogueDeps): Promise<void> {
       ].join("\n"),
     );
   });
+  // A timed scheduled event 15 minutes away (PLAN.md 20.12), to the
+  // operations chat. It rings, and goes whether or not INFO is on: a
+  // reminder the operator asked for. The key lets a restart's resend be
+  // recognised as the same reminder.
+  await deps.bus.subscribe("EVENT_REMINDER", ({ payload }) => {
+    const usual = payload.timeBasis === "USUAL";
+    deps.notifier.notify({
+      severity: "INFO",
+      ring: true,
+      mode: deps.mode,
+      title: `${payload.title} at ${payload.time}${usual ? " (usually)" : ""} — in ${String(payload.minutesTo)} min`,
+      body: `${usual ? "Its usual time, not one announced for this meeting. " : ""}Source: ${payload.source}`,
+      dedupeKey: `reminder:${payload.date}:${payload.kind}:${payload.time}`,
+      chat: "operations",
+    });
+  });
   await deps.bus.subscribe("POSITION_UPDATED", ({ payload }) => {
     if (payload.status !== "CLOSED") return;
     const key = positionKey(payload.strategyId, payload.symbol);
