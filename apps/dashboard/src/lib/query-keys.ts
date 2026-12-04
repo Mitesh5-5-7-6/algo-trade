@@ -27,6 +27,7 @@ export const qk = {
   tradeCards: ["trade-cards"] as const,
   preMarket: ["pre-market"] as const,
   chart: (symbol: string) => ["chart", symbol] as const,
+  straddle: (underlying: string) => ["straddle", underlying] as const,
   lessons: ["lessons"] as const,
 };
 

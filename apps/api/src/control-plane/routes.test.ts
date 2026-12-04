@@ -37,6 +37,7 @@ import {
   PreMarketChecksRepository,
   CandlesRepository,
   TradesRepository,
+  OptionChainSnapshotsRepository,
   type MongoConnection,
 } from "@neelkanth/db";
 import { createLogger } from "@neelkanth/logger";
@@ -174,6 +175,7 @@ afterEach(async () => {
   await connection.db.collection("notifications").deleteMany({});
   await connection.db.collection("candles").deleteMany({});
   await connection.db.collection("trades").deleteMany({});
+  await connection.db.collection("option_chain_snapshots").deleteMany({});
 });
 
 const createBody = {
@@ -425,6 +427,73 @@ describe("read-model routes", () => {
       "lossStreak",
     ]);
     expect(body.overall).toMatchObject({ trades: 1, losses: 1 });
+  });
+
+  it("serves today's straddle regime from the archive, else the latest session kept (PLAN.md 14.43)", async () => {
+    makeApp();
+    const chain = new OptionChainSnapshotsRepository(connection.db);
+    const snapAt = (asOf: number, call: number, put: number) => ({
+      underlying: "NIFTY",
+      expiry: asOf + 5 * 86_400_000,
+      asOf,
+      spot: 25_610,
+      rows: [
+        {
+          strike: 25_600,
+          callOI: 10,
+          putOI: 10,
+          callChangeOI: 0,
+          putChangeOI: 0,
+          callLtp: call,
+          putLtp: put,
+        },
+      ],
+    });
+    // Only an earlier session kept: the page shows it rather than nothing.
+    const earlier = startOfDayIST(Date.now()) - 3 * 86_400_000;
+    await chain.insert(snapAt(earlier + (9 * 60 + 20) * 60_000, 120, 110));
+    const before = await app.inject({
+      method: "GET",
+      url: "/straddle?underlying=NIFTY",
+    });
+    expect(before.statusCode).toBe(200);
+    expect(before.json<{ date: string }>().date).toBe(istDateKey(earlier));
+
+    const today = startOfDayIST(Date.now());
+    await chain.insert(snapAt(today + (9 * 60 + 15) * 60_000, 100, 100));
+    await chain.insert(snapAt(today + (9 * 60 + 20) * 60_000, 121, 111));
+    await chain.insert(snapAt(today + (9 * 60 + 25) * 60_000, 125, 108));
+    const res = await app.inject({
+      method: "GET",
+      url: "/straddle?underlying=NIFTY",
+    });
+    const body = res.json<{
+      underlying: string;
+      date: string;
+      strike: number;
+      points: Array<{ straddle: number; regime: string }>;
+    }>();
+    expect(body).toMatchObject({
+      underlying: "NIFTY",
+      date: istDateKey(Date.now()),
+      strike: 25_600,
+    });
+    expect(body.points.map((p) => p.straddle)).toEqual([232, 233]);
+
+    const asked = await app.inject({
+      method: "GET",
+      url: `/straddle?underlying=NIFTY&date=${istDateKey(earlier)}`,
+    });
+    expect(asked.json<{ date: string; points: unknown[] }>()).toMatchObject({
+      date: istDateKey(earlier),
+      points: [{ straddle: 230 }],
+    });
+
+    const bad = await app.inject({
+      method: "GET",
+      url: "/straddle?underlying=SENSEX",
+    });
+    expect(bad.statusCode).toBe(400);
   });
 
   it("aggregates per-strategy day stats, zero-filled (plan/06 §4)", async () => {

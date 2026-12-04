@@ -14,6 +14,7 @@ import {
   type HeavyweightQuote,
   type Signal,
   type SignalContext,
+  type StraddleReading,
   type SignalFeatures,
 } from "@neelkanth/core";
 
@@ -41,6 +42,8 @@ export interface LessonDeskDeps {
   fetchDayContext?: (date: string) => Promise<unknown>;
   readActiveLessons(): Promise<AppliedLesson[]>;
   persistContext(context: SignalContext): Promise<void>;
+  /** Skill 5's straddle regime in force for an underlying (PLAN.md 14.43); kept, never judged. */
+  readStraddle?(underlying: string, now: number): StraddleReading | null;
   onError(error: unknown, context: Record<string, unknown>): void;
 }
 
@@ -227,6 +230,8 @@ export class LessonDesk {
                 detail: `lesson: ${describeLesson(blocked.condition)}`,
               },
       );
+      const straddle =
+        this.deps.readStraddle?.(features.underlying, now) ?? null;
       void this.deps
         .persistContext({
           signalId: signal.signalId,
@@ -235,6 +240,7 @@ export class LessonDesk {
           symbol: signal.symbol,
           ts: signal.ts,
           features,
+          ...(straddle === null ? {} : { straddle }),
           lessons: judgements,
         })
         .catch((error: unknown) => {

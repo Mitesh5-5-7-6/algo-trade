@@ -24,6 +24,7 @@ import {
   TradeCardsRepository,
   PreMarketChecksRepository,
   StrategiesRepository,
+  OptionChainSnapshotsRepository,
   type GlobalSettings,
 } from "@neelkanth/db";
 import type { HistoryProvider } from "@neelkanth/broker";
@@ -36,8 +37,10 @@ import { resolveFnoLimits } from "@neelkanth/engines";
 import {
   closedTradeResults,
   istDateKey,
+  istDayStart,
   lossGuardLimits,
   startOfDayIST,
+  straddleDay,
   type TradeCard,
 } from "@neelkanth/core";
 import { cardLive } from "../signals/card-status.js";
@@ -88,6 +91,13 @@ const IdParams = z.object({ id: z.string().min(1) });
 /** The live chart's symbol (PLAN.md 14.36): an exchange-prefixed FYERS symbol. */
 const ChartQuery = z.object({
   symbol: z.string().regex(/^[A-Z]+:[A-Z0-9&_-]+$/),
+});
+const StraddleQuery = z.object({
+  underlying: z.enum(["NIFTY", "BANKNIFTY"]),
+  date: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional(),
 });
 const DateRangeQuery = z.object({
   from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -335,6 +345,7 @@ export function registerControlPlane(
   const settings = new SettingsRepository(deps.db);
   const candles = new CandlesRepository(deps.db);
   const trades = new TradesRepository(deps.db);
+  const optionChains = new OptionChainSnapshotsRepository(deps.db);
   const registry = createStrategyRegistry();
   const { runtime, verifyStepUp } = deps;
 
@@ -598,6 +609,28 @@ export function registerControlPlane(
     if (chartCache.size > 50) chartCache.clear();
     chartCache.set(key, analysis);
     return analysis;
+  });
+  // Skill 5's straddle regime (PLAN.md 14.43), for the Charts page: the day's
+  // at-the-money straddle against its VWAP and the regime it reads, from the
+  // 14.23 archive — today's, else the latest session kept. Display only.
+  app.get("/straddle", async (request) => {
+    const { underlying, date } = parse(StraddleQuery, request.query);
+    const read = (day: string) =>
+      optionChains.findRange(
+        underlying,
+        istDayStart(day),
+        istDayStart(day) + 86_400_000,
+      );
+    let day = date ?? istDateKey(Date.now());
+    let snapshots = await read(day);
+    if (snapshots.length === 0 && date === undefined) {
+      const latest = await optionChains.latestAsOf(underlying);
+      if (latest !== null) {
+        day = istDateKey(latest);
+        snapshots = await read(day);
+      }
+    }
+    return { ...straddleDay(snapshots), underlying, date: day };
   });
   app.get("/risk-events", () => riskEvents.findRecent(LIST_LIMIT));
   app.get("/risk-logs", () => riskLogs.findRecent(LIST_LIMIT));

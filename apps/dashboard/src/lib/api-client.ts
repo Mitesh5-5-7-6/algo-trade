@@ -5,6 +5,7 @@ import type {
   Order,
   Position,
   PreMarketCheck,
+  StraddleDay,
   StrategyConfig,
 } from "@neelkanth/core";
 
@@ -339,6 +340,8 @@ export const api = {
   /** A symbol's latest 5m session and what is drawn over it (PLAN.md 14.36). */
   chart: (symbol: string) =>
     apiFetch<ChartAnalysis>(`/chart?symbol=${encodeURIComponent(symbol)}`),
+  straddle: (underlying: "NIFTY" | "BANKNIFTY") =>
+    apiFetch<StraddleDay>(`/straddle?underlying=${underlying}`),
   /** The daily bars the scan can judge on, per symbol. */
   scanCoverage: () => apiFetch<ScanCoverage[]>("/research/scan/coverage"),
   /** The pre-open F&O scan for one trading day. A few seconds. */
