@@ -138,9 +138,7 @@ describe("NewsService on a scratch database", () => {
     const count = await connection.db
       .collection(COLLECTIONS.newsItems)
       .countDocuments();
-    expect(count).toBe(
-      [...first, ...hw].reduce((sum, r) => sum + r.kept, 0),
-    );
+    expect(count).toBe([...first, ...hw].reduce((sum, r) => sum + r.kept, 0));
     expect(count).toBeGreaterThan(5 + 6 + 3 + 2 + 3);
     const again = await s.collectGeneral();
     expect(again.every((r) => r.kept === 0)).toBe(true);

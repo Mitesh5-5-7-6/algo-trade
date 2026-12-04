@@ -99,7 +99,11 @@ export const SECTION_FEEDS: readonly Feed[] = [
     "economictimes",
     "https://economictimes.indiatimes.com/news/international/world-news/rssfeeds/858478126.cms",
   ),
-  section("livemint-economy", "livemint", "https://www.livemint.com/rss/economy"),
+  section(
+    "livemint-economy",
+    "livemint",
+    "https://www.livemint.com/rss/economy",
+  ),
   section(
     "livemint-companies",
     "livemint",

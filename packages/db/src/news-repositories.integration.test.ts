@@ -119,9 +119,9 @@ describe("NewsItemsRepository.find by feed (20.12)", () => {
       item("topic", { publishedAt: 100, feed: "google-news:topic:opec" }),
     ]);
     expect(
-      (
-        await repo.find({ feedsOrSymbols: ["et-markets"], limit: 10 })
-      ).map((n) => n.newsId),
+      (await repo.find({ feedsOrSymbols: ["et-markets"], limit: 10 })).map(
+        (n) => n.newsId,
+      ),
     ).toEqual(["gen", "hw"]);
     expect(
       (

@@ -71,13 +71,21 @@ describe("slotFor — clock-aligned IST slots", () => {
   });
 
   it("topic queries every 30 minutes in market hours, hourly otherwise (20.12)", () => {
-    expect(slotFor("topics", ist(MONDAY, "07:00"))).toBe(`topics:${MONDAY}:m420`);
-    expect(slotFor("topics", ist(MONDAY, "07:29"))).toBe(`topics:${MONDAY}:m420`);
-    expect(slotFor("topics", ist(MONDAY, "07:30"))).toBe(`topics:${MONDAY}:m450`);
+    expect(slotFor("topics", ist(MONDAY, "07:00"))).toBe(
+      `topics:${MONDAY}:m420`,
+    );
+    expect(slotFor("topics", ist(MONDAY, "07:29"))).toBe(
+      `topics:${MONDAY}:m420`,
+    );
+    expect(slotFor("topics", ist(MONDAY, "07:30"))).toBe(
+      `topics:${MONDAY}:m450`,
+    );
     expect(slotFor("topics", ist(MONDAY, "07:30"), true)).toBe(
       `topics:${MONDAY}:m450`,
     );
-    expect(slotFor("topics", ist(MONDAY, "16:10"))).toBe(`topics:${MONDAY}:h16`);
+    expect(slotFor("topics", ist(MONDAY, "16:10"))).toBe(
+      `topics:${MONDAY}:h16`,
+    );
     expect(slotFor("topics", ist(MONDAY, "06:59"))).toBe(`topics:${MONDAY}:h6`);
     expect(slotFor("topics", ist(SATURDAY, "10:45"))).toBe(
       `topics:${SATURDAY}:h10`,

@@ -131,13 +131,14 @@ describe("the feeds", () => {
       expect(f.id).toMatch(/^google-news:topic:[a-z0-9-]+$/);
     }
     expect(new Set(TOPIC_FEEDS.map((f) => f.id)).size).toBe(TOPIC_FEEDS.length);
-    expect(TOPIC_FEEDS.find((f) => f.id === "google-news:topic:crude-oil-price"))
-      .toEqual({
-        id: "google-news:topic:crude-oil-price",
-        source: "google-news",
-        url: googleNewsUrl("crude oil price when:1d"),
-        kind: "topic",
-      });
+    expect(
+      TOPIC_FEEDS.find((f) => f.id === "google-news:topic:crude-oil-price"),
+    ).toEqual({
+      id: "google-news:topic:crude-oil-price",
+      source: "google-news",
+      url: googleNewsUrl("crude oil price when:1d"),
+      kind: "topic",
+    });
   });
 
   it("the morning read's feeds are the ones it read before (20.12)", () => {
