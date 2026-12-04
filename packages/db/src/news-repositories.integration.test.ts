@@ -121,6 +121,56 @@ describe("MarketEventsRepository", () => {
     expect(await repo.onDate("2026-12-04")).toEqual([event]);
     expect(await repo.onDate("2026-12-05")).toEqual([]);
   });
+
+  it("a reload adds the time to a row kept without one, and adds no row (20.12)", async () => {
+    const repo = new MarketEventsRepository(connection.db);
+    const event = {
+      date: "2026-12-04",
+      kind: "RBI_POLICY" as const,
+      title: "RBI MPC policy decision",
+      symbols: [],
+      source: "https://www.rbi.org.in/x",
+    };
+    expect(await repo.upsert(event)).toBe(true);
+    const timed = {
+      ...event,
+      time: "10:00",
+      timeBasis: "USUAL" as const,
+      timeSource: "https://www.newsonair.gov.in/x",
+    };
+    expect(await repo.upsert(timed)).toBe(false);
+    expect(await repo.count()).toBe(1);
+    expect(await repo.onDate("2026-12-04")).toEqual([timed]);
+  });
+
+  it("between reads a date range in date and time order, untimed last (20.12)", async () => {
+    const repo = new MarketEventsRepository(connection.db);
+    const at = (date: string, title: string, time?: string) => ({
+      date,
+      kind: "OTHER" as const,
+      title,
+      symbols: [],
+      source: "https://example.org/",
+      ...(time === undefined
+        ? {}
+        : {
+            time,
+            timeBasis: "USUAL" as const,
+            timeSource: "https://example.org/t",
+          }),
+    });
+    for (const e of [
+      at("2026-12-10", "late", "11:00"),
+      at("2026-12-10", "untimed"),
+      at("2026-12-10", "early", "09:15"),
+      at("2026-12-03", "before"),
+      at("2027-01-20", "after"),
+    ])
+      await repo.upsert(e);
+    expect(
+      (await repo.between("2026-12-04", "2026-12-31")).map((e) => e.title),
+    ).toEqual(["early", "late", "untimed"]);
+  });
 });
 
 describe("OvernightMovesRepository", () => {
