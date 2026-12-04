@@ -2,6 +2,7 @@
 
 import { useEffect, type ReactNode } from "react";
 import { usePathname, useRouter } from "next/navigation";
+import { EventBanner } from "@/components/event-banner";
 import { NavTabs } from "@/components/nav-tabs";
 import { OperatorRail } from "@/components/operator-rail";
 import { StatusStrip } from "@/components/status-strip";
@@ -45,6 +46,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             <span className={`dot ${connection === "live" ? "ok" : "warn"}`} />
             {CONNECTION_LABEL[connection]}
           </div>
+          <EventBanner />
           {children}
         </main>
         <OperatorRail />
