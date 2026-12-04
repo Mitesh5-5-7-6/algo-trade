@@ -53,6 +53,7 @@ async function main(): Promise<void> {
     db: mongo.db,
     token: config.token,
     now: () => Date.now(),
+    failingFeeds: (now) => feedHealth.failing(now),
   });
   // The learning system's judge (PLAN.md 14.27): its verdicts for the
   // trading API's Lessons page, and a run every weekday after the close.
