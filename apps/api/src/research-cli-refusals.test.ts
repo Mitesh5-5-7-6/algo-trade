@@ -215,3 +215,46 @@ describe("scan.mts refuses a database it must not touch (18.5)", () => {
     }
   });
 });
+
+/**
+ * Task 17.10: the blind walk reads the research dataset and keeps nothing —
+ * so, like setup odds, it never reads a trading database.
+ */
+describe("blind-walk.mts refuses a database it must not touch (17.10)", () => {
+  const WALK_REFUSED = (db: string) =>
+    new RegExp(
+      `refusing "${db}": the blind walk reads only neelkanth_research or a scratch neelkanth_it_\\*/neelkanth_ci_\\* database`,
+    );
+
+  it("refuses one named by --db, before connecting", () => {
+    const r = run(
+      "blind-walk.mts",
+      ["--db=neelkanth_paper", "--date=2026-12-07"],
+      NOWHERE("neelkanth_research"),
+    );
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(WALK_REFUSED("neelkanth_paper"));
+  });
+
+  it("refuses the one MONGO_URI names when --db is absent", () => {
+    for (const db of ["neelkanth", "neelkanth_live", "neelkanth_paper"]) {
+      const r = run("blind-walk.mts", ["--date=2026-12-07"], NOWHERE(db));
+      expect(r.status).toBe(1);
+      expect(r.stderr).toMatch(WALK_REFUSED(db));
+    }
+  });
+
+  it("lets the research and scratch databases through", () => {
+    for (const db of ["neelkanth_research", "neelkanth_it_walk"]) {
+      const r = run(
+        "blind-walk.mts",
+        [`--db=${db}`, "--date=2026-12-07"],
+        NOWHERE("neelkanth"),
+      );
+      // Past the guard: it fails later, on a missing argument or the
+      // connection, but never with a refusal.
+      expect(r.status).not.toBe(0);
+      expect(r.stderr).not.toMatch(/refusing/);
+    }
+  });
+});
