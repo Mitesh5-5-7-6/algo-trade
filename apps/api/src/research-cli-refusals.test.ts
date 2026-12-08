@@ -258,3 +258,45 @@ describe("blind-walk.mts refuses a database it must not touch (17.10)", () => {
     }
   });
 });
+
+/**
+ * Task 17.11: the virtual book reads the research dataset and keeps its
+ * ledger beside it — never in a trading database. It reads the FYERS token
+ * where the dashboard stored it, as the backfill does, and nothing else there.
+ */
+describe("virtual-book.mts refuses a database it must not touch (17.11)", () => {
+  const BOOK_REFUSED = (db: string) =>
+    new RegExp(
+      `refusing "${db}": the virtual book reads and writes only neelkanth_research or a scratch neelkanth_it_\\*/neelkanth_ci_\\* database`,
+    );
+
+  it("refuses one named by --db, before connecting", () => {
+    const r = run(
+      "virtual-book.mts",
+      ["day", "--db=neelkanth_paper", "--date=2026-12-07"],
+      NOWHERE("neelkanth_research"),
+    );
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(BOOK_REFUSED("neelkanth_paper"));
+  });
+
+  it("refuses the one MONGO_URI names when --db is absent, on every command", () => {
+    for (const db of ["neelkanth", "neelkanth_live", "neelkanth_paper"])
+      for (const command of ["day", "live", "report"]) {
+        const r = run("virtual-book.mts", [command], NOWHERE(db));
+        expect(r.status).toBe(1);
+        expect(r.stderr).toMatch(BOOK_REFUSED(db));
+      }
+    // Nine processes, each one loading the script: past the 5 s default.
+  }, 30_000);
+
+  it("lets the research and scratch databases through", () => {
+    for (const db of ["neelkanth_research", "neelkanth_it_book"]) {
+      // No --date: past the guard it fails on the missing argument, before
+      // connecting, but never with a refusal.
+      const r = run("virtual-book.mts", ["day", `--db=${db}`], NOWHERE("neelkanth"));
+      expect(r.status).not.toBe(0);
+      expect(r.stderr).not.toMatch(/refusing/);
+    }
+  });
+});

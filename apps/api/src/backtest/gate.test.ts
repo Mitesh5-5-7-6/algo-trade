@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BacktestMetrics } from "./metrics.js";
-import { judge } from "./gate.js";
+import { judge, judgeOutOfSample } from "./gate.js";
 import type { WalkForwardResult } from "./walk-forward.js";
 
 /** Task 13.5 (design D6, Q1): the standard gate, each criterion with its value. */
@@ -147,5 +147,23 @@ describe("the validation gate (13.5, D6)", () => {
       judge(wf({}, { expectancy: 40 }, { expectancy: null, trades: 0 }))
         .verdict,
     ).toBe("PASS");
+  });
+});
+
+/** The virtual book's check (PLAN.md 17.13) judges its own pooled months by the same gate. */
+describe("judgeOutOfSample", () => {
+  it("is the gate itself: the same verdict as judge on the same metrics", () => {
+    for (const run of [
+      wf(),
+      wf({ maxDrawdownPct: 0.2 }),
+      wf({}, { expectancy: -1 }, { expectancy: 500 }),
+    ]) {
+      expect(judgeOutOfSample(run.outOfSample, run.fingerprint)).toEqual(
+        judge(run),
+      );
+    }
+    expect(
+      judgeOutOfSample(wf({ maxDrawdownPct: 0.2 }).outOfSample, "x").failed,
+    ).toEqual(["maxDrawdown"]);
   });
 });
