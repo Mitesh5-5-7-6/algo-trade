@@ -1,5 +1,6 @@
 import type { Db } from "mongodb";
 import { BacktestsRepository } from "@neelkanth/db";
+import { BUILTIN_STRATEGIES } from "@neelkanth/strategies";
 import { loadCandles } from "../replay/store.js";
 import {
   runBacktest,
@@ -7,6 +8,7 @@ import {
   type Backtest,
   type BacktestRequest,
 } from "./run.js";
+import { sensitivity } from "./robustness.js";
 
 /**
  * A backtest over the stored bars (Phase 13 D2): the window and its warm-up
@@ -50,4 +52,45 @@ export async function backtestFromStore(
     ),
   });
   return { backtest, saved };
+}
+
+/**
+ * Skill 3 §3.4 over the stored bars (PLAN.md 14.46): the parameter set given
+ * and each numeric setting moved 30% either way, every one backtested over
+ * the same window and bars — read once — and judged BROAD, ISLAND or
+ * NO_EDGE. A move the strategy's own schema refuses is left out. Nothing is
+ * kept.
+ */
+export async function sensitivityFromStore(
+  db: Db,
+  request: BacktestRequest,
+): ReturnType<typeof sensitivity> {
+  const def = BUILTIN_STRATEGIES.find((d) => d.type === request.strategyType);
+  if (def === undefined)
+    throw new Error(`unknown strategy type: ${request.strategyType}`);
+  const schema = def.paramsSchema as {
+    parse: (x: unknown) => unknown;
+    safeParse: (x: unknown) => { success: boolean };
+  };
+  const params = schema.parse(request.params) as Record<string, unknown>;
+  const symbols = [...new Set([...request.symbols, request.regime.symbol])];
+  const candles = await loadCandles(
+    db,
+    symbols,
+    request.interval,
+    warmupFrom(request.fromDate),
+    request.toDate,
+  );
+  return sensitivity(
+    params,
+    (p) => schema.safeParse(p).success,
+    async (p) => {
+      const { metrics } = await runBacktest(candles, { ...request, params: p });
+      return {
+        trades: metrics.trades,
+        net: metrics.net,
+        profitFactor: metrics.profitFactor,
+      };
+    },
+  );
 }

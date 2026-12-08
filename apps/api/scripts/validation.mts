@@ -15,6 +15,9 @@
  *                       three months' training, a month's test, rolling; kept
  *   verdict --candidate=SC-0001 [--walk-forward=wf_…]
  *                       the standard gate on a walk-forward (the latest by default)
+ *   sensitivity --strategy=EMA_CROSSOVER [--params='{"fast":10,"slow":30}']  *            --symbols=… --from=… --to=… --capital=…
+ *                       the set given and each numeric setting 30% either way,
+ *                       over one window: BROAD, ISLAND or NO_EDGE (14.46); kept nowhere
  *
  *   [--regime-index=NSE:NIFTY50-INDEX] [--db=neelkanth_research] [--dns=1.1.1.1]
  *
@@ -57,7 +60,14 @@ function required(name: string): string {
 }
 const list = (name: string): string[] =>
   (args.get(name) ?? "").split(",").filter(Boolean);
-const COMMANDS = ["declare", "list", "backtest", "walk-forward", "verdict"];
+const COMMANDS = [
+  "declare",
+  "list",
+  "backtest",
+  "walk-forward",
+  "verdict",
+  "sensitivity",
+];
 if (!COMMANDS.includes(command ?? ""))
   throw new Error(`usage: validation.mts ${COMMANDS.join(" | ")} …`);
 
@@ -80,7 +90,8 @@ if (!RESEARCH.test(db.databaseName)) {
 const { DEFAULT_REGIME_MODEL } =
   await import("../dist/counterfactual/regime.js");
 const { declareCandidate } = await import("../dist/backtest/candidates.js");
-const { backtestFromStore } = await import("../dist/backtest/store.js");
+const { backtestFromStore, sensitivityFromStore } =
+  await import("../dist/backtest/store.js");
 const { walkForwardFromStore } =
   await import("../dist/backtest/walk-forward-store.js");
 const { judge } = await import("../dist/backtest/gate.js");
@@ -106,6 +117,11 @@ const pct = (x: number | null) =>
   x === null ? "—" : `${(x * 100).toFixed(1)}%`;
 const line = (label: string, m: BacktestMetrics) =>
   `${label.padEnd(10)} n = ${String(m.trades).padStart(4)}  net ${n(m.net).padStart(11)}  per Trade ${n(m.expectancy).padStart(8)}  p ${n(m.expectancyPValue, 4)}  win ${pct(m.winRate)}  PF ${n(m.profitFactor)}  DD ${pct(m.maxDrawdownPct)}  Sharpe ${n(m.sharpe)}  months+ ${pct(m.profitableMonths)}`;
+/** Skill 3's checks (14.46); absent from results computed before metrics v2. */
+const robust = (m: BacktestMetrics) =>
+  m.shuffledDrawdown === undefined
+    ? `${"".padEnd(10)} (metrics v${m.metricsVersion}: no streak, reshuffle or cost share)`
+    : `${"".padEnd(10)} realised RR ${n(m.realisedRR)}  costs ${pct(m.costShare)} of gross  losing streak ${String(m.longestLosingStreak)}  under water ${String(m.longestUnderwaterTrades)} Trades  DD reshuffled 5/50/95: ${n(m.shuffledDrawdown.p5, 0)} / ${n(m.shuffledDrawdown.p50, 0)} / ${n(m.shuffledDrawdown.p95, 0)}`;
 const showVerdict = (wf: WalkForwardResult) => {
   const v = judge(wf);
   console.log(
@@ -184,8 +200,29 @@ try {
       `${backtest.strategyType} ${JSON.stringify(backtest.params)} ${backtest.window.fromDate} .. ${backtest.window.toDate}, ${backtest.symbols.join(", ")}, ${backtest.costs.stressed ? "stressed costs" : "normal costs"}, strategy ${backtest.strategyVersion}`,
     );
     console.log(line("result", backtest.metrics));
+    console.log(robust(backtest.metrics));
     console.log(`by regime    ${JSON.stringify(backtest.metrics.byRegime)}`);
     console.log(`kept         ${saved ? "yes" : "no"}`);
+  } else if (command === "sensitivity") {
+    const result = await sensitivityFromStore(db, {
+      strategyType: required("strategy"),
+      params: JSON.parse(args.get("params") ?? "{}") as Record<string, unknown>,
+      symbols: list("symbols"),
+      fromDate: required("from"),
+      toDate: required("to"),
+      ...settings(),
+    });
+    const row = (label: string, r: (typeof result)["base"]) =>
+      `  ${label.padEnd(24)} n = ${String(r.trades).padStart(4)}  net ${n(r.net).padStart(11)}  PF ${n(r.profitFactor)}`;
+    console.log(
+      `${required("strategy")} ${JSON.stringify(result.base.params)} ${required("from")} .. ${required("to")}, ${list("symbols").join(", ")} — each numeric setting 30% either way`,
+    );
+    console.log(row("as given", result.base));
+    for (const r of result.neighbours)
+      console.log(row(`${String(r.param)} ${String(r.value)}`, r));
+    console.log(
+      `reading      ${result.reading} (${result.neighbours.filter((r) => r.net > 0).length} of ${String(result.neighbours.length)} neighbours profitable)`,
+    );
   } else if (command === "walk-forward") {
     const dry = args.get("dry-run") === "true";
     const walkForwardId = `wf_${required("candidate")}_${String(Date.now())}`;
@@ -211,6 +248,7 @@ try {
     }
     console.log("");
     console.log(line("candidate", result.outOfSample.normal));
+    console.log(robust(result.outOfSample.normal));
     console.log(line("stressed", result.outOfSample.stressed));
     console.log(line("baseline", result.outOfSample.baseline));
     console.log(`choices      ${JSON.stringify(result.choices)}`);

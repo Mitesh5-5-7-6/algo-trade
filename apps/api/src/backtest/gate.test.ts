@@ -5,7 +5,7 @@ import type { WalkForwardResult } from "./walk-forward.js";
 
 /** Task 13.5 (design D6, Q1): the standard gate, each criterion with its value. */
 const metrics = (over: Partial<BacktestMetrics> = {}): BacktestMetrics => ({
-  metricsVersion: "1",
+  metricsVersion: "2",
   trades: 60,
   sessions: 160,
   wins: 33,
@@ -23,6 +23,11 @@ const metrics = (over: Partial<BacktestMetrics> = {}): BacktestMetrics => ({
   averageWin: 400,
   averageLoss: -266.67,
   profitFactor: 1.84,
+  realisedRR: 1.5,
+  costShare: 0.33,
+  longestLosingStreak: 4,
+  longestUnderwaterTrades: 12,
+  shuffledDrawdown: { p5: 20_000, p50: 28_000, p95: 41_000 },
   sharpe: 1.6,
   sortino: 2.4,
   maxDrawdown: 30_000,
