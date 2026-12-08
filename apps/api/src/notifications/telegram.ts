@@ -82,8 +82,10 @@ export class TelegramTransport implements NotificationTransport {
           chat_id: this.deps.chatIds[notification.chat ?? "operations"],
           text: formatNotification(notification),
           link_preview_options: { is_disabled: true },
-          // Fills and closes arrive silently; anything needing attention rings.
-          disable_notification: notification.severity === "INFO",
+          // Fills and closes arrive silently; anything needing attention
+          // rings, and so does an INFO marked to ring (an event reminder).
+          disable_notification:
+            notification.severity === "INFO" && notification.ring !== true,
         }),
         signal: AbortSignal.timeout(this.timeoutMs),
       });

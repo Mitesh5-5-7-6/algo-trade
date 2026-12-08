@@ -42,9 +42,18 @@ describe("a counterfactual run (6.5)", () => {
           .filter((s) => s.symbol === symbol)
           .map((s) => s.type),
       ).toEqual(types);
+    const eligiblePerSymbol = [
+      "EMA_CROSSOVER",
+      "RSI",
+      "ORB",
+      "VWAP",
+      "GAP_UP",
+      "SUPERTREND",
+      "VOLUME_BREAKOUT",
+    ];
     expect(
       run.manifest.strategies.filter((s) => s.eligible).map((s) => s.type),
-    ).toEqual(["EMA_CROSSOVER", "RSI", "ORB", "EMA_CROSSOVER", "RSI", "ORB"]);
+    ).toEqual([...eligiblePerSymbol, ...eligiblePerSymbol]);
   }, 120_000);
 
   /**

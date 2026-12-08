@@ -88,6 +88,28 @@ describe("TelegramTransport (task 16.2)", () => {
     expect(silent).toEqual([true, false]);
   });
 
+  it("a ringing INFO is sent with sound (20.12)", async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(reply(200, { ok: true }));
+    await transport(fetchImpl).send({
+      ...critical,
+      severity: "INFO",
+      ring: true,
+    });
+    await transport(fetchImpl).send({
+      ...critical,
+      severity: "INFO",
+      ring: false,
+    });
+    const silent = fetchImpl.mock.calls.map(
+      ([, init]) =>
+        (JSON.parse(bodyOf(init)) as { disable_notification: boolean })
+          .disable_notification,
+    );
+    expect(silent).toEqual([false, true]);
+  });
+
   it("sends each message to its chat — operations unless marked trades (16.8)", async () => {
     const fetchImpl = vi
       .fn<typeof fetch>()

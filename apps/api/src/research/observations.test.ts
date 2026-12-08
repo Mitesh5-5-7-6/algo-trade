@@ -87,8 +87,12 @@ describe("patterns compared across strategies (8.3, D3)", () => {
     for (const o of obs)
       expect(Object.keys(o.strategies).sort()).toEqual([
         "EMA_CROSSOVER",
+        "GAP_UP",
         "ORB",
         "RSI",
+        "SUPERTREND",
+        "VOLUME_BREAKOUT",
+        "VWAP",
       ]);
   });
 

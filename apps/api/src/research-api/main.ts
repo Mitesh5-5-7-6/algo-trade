@@ -7,6 +7,7 @@ import {
   registerLessonResearchRoutes,
 } from "../learning/research-routes.js";
 import { loadResearchConfig } from "./environment.js";
+import { FeedHealth } from "./news/feed-health.js";
 import { NewsService } from "./news/service.js";
 import { registerResearchRoutes } from "./routes.js";
 
@@ -45,10 +46,14 @@ async function main(): Promise<void> {
       },
     ],
   });
+  // Each feed's last attempts (PLAN.md 20.12): written by the collector,
+  // read by the News page's failing-feed line.
+  const feedHealth = new FeedHealth();
   registerResearchRoutes(server, {
     db: mongo.db,
     token: config.token,
     now: () => Date.now(),
+    failingFeeds: (now) => feedHealth.failing(now),
   });
   // The learning system's judge (PLAN.md 14.27): its verdicts for the
   // trading API's Lessons page, and a run every weekday after the close.
@@ -81,6 +86,7 @@ async function main(): Promise<void> {
     db: mongo.db,
     now: () => Date.now(),
     ai: config.ai,
+    feedHealth,
     onError: (error, context) => {
       logger.warn({ err: error, ...context }, "news pipeline error");
     },

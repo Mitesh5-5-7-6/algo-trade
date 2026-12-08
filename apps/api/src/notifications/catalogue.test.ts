@@ -332,6 +332,47 @@ describe("the catalogue: INFO (task 16.4)", () => {
     );
   });
 
+  it("an event reminder rings, carries its once-a-day key, and says when (20.12)", async () => {
+    const reminder = {
+      date: "2026-12-04",
+      time: "10:00",
+      kind: "RBI_POLICY",
+      title: "RBI MPC policy decision",
+      timeBasis: "USUAL",
+      minutesTo: 15,
+      source: "https://www.rbi.org.in/x",
+      mode: "paper",
+    } as const;
+    // Not gated by includeInfo: a reminder is asked for, not a log line.
+    const h = await harness({ includeInfo: false });
+    h.emit("EVENT_REMINDER", reminder);
+    h.emit("EVENT_REMINDER", {
+      ...reminder,
+      timeBasis: "ANNOUNCED",
+      minutesTo: 14,
+    });
+    expect(h.sent).toEqual([
+      {
+        severity: "INFO",
+        ring: true,
+        mode: "paper",
+        title: "RBI MPC policy decision at 10:00 (usually) — in 15 min",
+        body: "Its usual time, not one announced for this meeting. Source: https://www.rbi.org.in/x",
+        dedupeKey: "reminder:2026-12-04:RBI_POLICY:10:00",
+        chat: "operations",
+      },
+      {
+        severity: "INFO",
+        ring: true,
+        mode: "paper",
+        title: "RBI MPC policy decision at 10:00 — in 14 min",
+        body: "Source: https://www.rbi.org.in/x",
+        dedupeKey: "reminder:2026-12-04:RBI_POLICY:10:00",
+        chat: "operations",
+      },
+    ]);
+  });
+
   it("sends no INFO when INFO is off, and still sends the rest", async () => {
     const h = await harness({ includeInfo: false });
     h.emit("ORDER_FILLED", fill());

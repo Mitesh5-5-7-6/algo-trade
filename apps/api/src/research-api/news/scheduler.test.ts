@@ -50,6 +50,48 @@ describe("slotFor — clock-aligned IST slots", () => {
     expect(slotFor("heavyweights", ist(SATURDAY, "10:00"))).toBeNull();
   });
 
+  it("general feeds read every 2 minutes inside an event window (20.12)", () => {
+    expect(slotFor("general", ist(MONDAY, "09:46"), true)).toBe(
+      `general:${MONDAY}:e586`,
+    );
+    expect(slotFor("general", ist(MONDAY, "09:47"), true)).toBe(
+      `general:${MONDAY}:e586`,
+    );
+    expect(slotFor("general", ist(MONDAY, "09:48"), true)).toBe(
+      `general:${MONDAY}:e588`,
+    );
+    // Outside a window, the 10-minute slot as before.
+    expect(slotFor("general", ist(MONDAY, "09:48"), false)).toBe(
+      `general:${MONDAY}:m580`,
+    );
+    // Only the general feeds speed up.
+    expect(slotFor("heavyweights", ist(MONDAY, "09:48"), true)).toBe(
+      `heavyweights:${MONDAY}:m570`,
+    );
+  });
+
+  it("topic queries every 30 minutes in market hours, hourly otherwise (20.12)", () => {
+    expect(slotFor("topics", ist(MONDAY, "07:00"))).toBe(
+      `topics:${MONDAY}:m420`,
+    );
+    expect(slotFor("topics", ist(MONDAY, "07:29"))).toBe(
+      `topics:${MONDAY}:m420`,
+    );
+    expect(slotFor("topics", ist(MONDAY, "07:30"))).toBe(
+      `topics:${MONDAY}:m450`,
+    );
+    expect(slotFor("topics", ist(MONDAY, "07:30"), true)).toBe(
+      `topics:${MONDAY}:m450`,
+    );
+    expect(slotFor("topics", ist(MONDAY, "16:10"))).toBe(
+      `topics:${MONDAY}:h16`,
+    );
+    expect(slotFor("topics", ist(MONDAY, "06:59"))).toBe(`topics:${MONDAY}:h6`);
+    expect(slotFor("topics", ist(SATURDAY, "10:45"))).toBe(
+      `topics:${SATURDAY}:h10`,
+    );
+  });
+
   it("overnight from 08:00 and the morning read from 08:40, once a weekday", () => {
     expect(slotFor("overnight", ist(MONDAY, "07:59"))).toBeNull();
     expect(slotFor("overnight", ist(MONDAY, "08:00"))).toBe(
@@ -108,6 +150,7 @@ describe("NewsScheduler — one attempt per job per slot", () => {
     expect(runs.map(([job]) => job)).toEqual([
       "general",
       "heavyweights",
+      "topics",
       "overnight",
       "morningRead",
       "general", // 08:50, a new 10-minute slot; nothing else is due again
@@ -144,6 +187,7 @@ describe("NewsScheduler — one attempt per job per slot", () => {
           });
         },
         heavyweights: () => Promise.resolve(),
+        topics: () => Promise.resolve(),
         overnight: () => Promise.resolve(),
         morningRead: () => Promise.resolve(),
       },
@@ -157,6 +201,30 @@ describe("NewsScheduler — one attempt per job per slot", () => {
     expect(started).toEqual(["general", "general"]);
     release();
     await third;
+  });
+
+  it("asks whether now is in an event window for the general slot (20.12)", async () => {
+    const runs: string[] = [];
+    const jobs = Object.fromEntries(
+      JOBS.map((job) => [
+        job,
+        () => {
+          runs.push(job);
+          return Promise.resolve();
+        },
+      ]),
+    ) as Record<JobName, () => Promise<void>>;
+    const scheduler = new NewsScheduler({
+      jobs,
+      now: () => 0,
+      onError: () => undefined,
+      inEventWindow: (now) => now >= ist(MONDAY, "09:45"),
+    });
+    await scheduler.tick(ist(MONDAY, "09:44"));
+    await scheduler.tick(ist(MONDAY, "09:45")); // same 10-minute slot, but a window
+    await scheduler.tick(ist(MONDAY, "09:46")); // e584 -> e586
+    await scheduler.tick(ist(MONDAY, "09:47")); // still e586
+    expect(runs.filter((j) => j === "general")).toHaveLength(3);
   });
 
   it("starts nothing once stopped", async () => {

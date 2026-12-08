@@ -29,6 +29,15 @@ export const MarketEventSchema = z.object({
   symbols: z.array(z.string()).default([]),
   /** Where the date was read — a calendar is evidence, not memory. */
   source: z.string().min(1),
+  /** IST "HH:MM" the market hears it (PLAN.md 20.12); absent when no page gives one. */
+  time: z
+    .string()
+    .regex(/^\d{2}:\d{2}$/)
+    .optional(),
+  /** USUAL: the time it has been at, from a past day's page; ANNOUNCED: stated for this one. */
+  timeBasis: z.enum(["USUAL", "ANNOUNCED"]).optional(),
+  /** The page the time rests on — kept apart from the date's `source`. */
+  timeSource: z.string().min(1).optional(),
 });
 export type MarketEvent = z.infer<typeof MarketEventSchema>;
 

@@ -21,6 +21,7 @@ export * from "./pattern.js";
 export * from "./trade-card.js";
 export * from "./checkpoint.js";
 export * from "./day-context.js";
+export * from "./news-view.js";
 export * from "./heavyweights.js";
 export * from "./lesson.js";
 export * from "./greeks.js";

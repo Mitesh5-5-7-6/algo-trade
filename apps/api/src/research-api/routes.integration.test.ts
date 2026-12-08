@@ -162,6 +162,9 @@ beforeAll(async () => {
       holidays: new Set(),
       specialSessions: new Set(),
     },
+    failingFeeds: () => [
+      { feed: "et-world", since: 1_000, error: "GET x answered 503" },
+    ],
   });
   await app.ready();
 }, 120_000);
@@ -532,5 +535,119 @@ describe("the research service's day context and headlines (operator decision 20
     expect((await get("/news?limit=201")).statusCode).toBe(400);
     expect((await get("/news?symbol=")).statusCode).toBe(400);
     expect((await get("/news")).json<object[]>()[0]).not.toHaveProperty("_id");
+  });
+
+  it("events in a range, timed ones with their time (20.12)", async () => {
+    const event = (date: string, title: string, time?: string) => ({
+      date,
+      kind: "RBI_POLICY",
+      title,
+      symbols: [],
+      source: "https://www.rbi.org.in/x",
+      ...(time === undefined
+        ? {}
+        : {
+            time,
+            timeBasis: "USUAL",
+            timeSource: "https://www.newsonair.gov.in/x",
+          }),
+    });
+    await connection.db
+      .collection(COLLECTIONS.marketEvents)
+      .insertMany([
+        event("2026-12-04", "RBI decision", "10:00"),
+        event("2026-12-04", "untimed"),
+        event("2026-12-20", "later"),
+        event("2027-02-05", "far"),
+      ]);
+    const response = await get("/events?from=2026-12-04&to=2026-12-31");
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual([
+      event("2026-12-04", "RBI decision", "10:00"),
+      event("2026-12-04", "untimed"),
+      event("2026-12-20", "later"),
+    ]);
+    expect(
+      (await get("/events?from=2026-12-20")).json<{ title: string }[]>(),
+    ).toHaveLength(1); // to defaults to 30 days after from
+  });
+
+  it("a range over 92 days is refused (20.12)", async () => {
+    expect(
+      (await get("/events?from=2026-12-01&to=2027-03-04")).statusCode,
+    ).toBe(400);
+    expect(
+      (await get("/events?from=2026-12-01&to=2027-03-03")).statusCode,
+    ).toBe(200);
+    expect(
+      (await get("/events?from=2026-12-10&to=2026-12-01")).statusCode,
+    ).toBe(400);
+    expect((await get("/events?from=10-12-2026")).statusCode).toBe(400);
+    expect((await get("/events?when=today")).statusCode).toBe(400);
+    expect(
+      (await get("/events", { authorization: "Bearer wrong" })).statusCode,
+    ).toBe(401);
+  });
+
+  it("the market view keeps market news and says how much it left out (20.12)", async () => {
+    const at = Date.parse("2026-12-04T09:00:00+05:30");
+    const titled = (newsId: string, title: string, feed: string) => ({
+      ...headline(newsId, at, []),
+      title,
+      feed,
+    });
+    await connection.db
+      .collection(COLLECTIONS.newsItems)
+      .insertMany([
+        titled(
+          "m1",
+          "Sensex slips 200 points ahead of RBI policy",
+          "et-markets",
+        ),
+        titled(
+          "m2",
+          "Sensex slips 200 points ahead of RBI policy - Livemint",
+          "google-news:topic:sensex-nifty",
+        ),
+        titled("m3", "Company X opens a new office", "et-industry"),
+      ]);
+    const response = await get(
+      `/news?view=market&from=${String(at - 1)}&to=${String(at + 1)}`,
+    );
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      collected: 3,
+      leftOut: 1,
+      headlines: [
+        {
+          newsId: "m1",
+          title: "Sensex slips 200 points ahead of RBI policy",
+          categories: ["RBI/Fed", "India"],
+          alsoIn: 1,
+        },
+      ],
+      failingFeeds: [
+        { feed: "et-world", since: 1_000, error: "GET x answered 503" },
+      ],
+    });
+    expect((await get("/news?view=market&limit=5")).statusCode).toBe(400);
+    expect((await get("/news?view=market&symbol=NSE:SBIN-EQ")).statusCode).toBe(
+      400,
+    );
+    expect((await get("/news?view=other")).statusCode).toBe(400);
+  });
+
+  it("the plain news list is unchanged (20.12)", async () => {
+    await connection.db
+      .collection(COLLECTIONS.newsItems)
+      .insertMany(
+        Array.from({ length: 60 }, (_, i) =>
+          headline(`p${String(i).padStart(2, "0")}`, 1_000 + i, []),
+        ),
+      );
+    const list = (await get("/news")).json<{ newsId: string }[]>();
+    expect(list).toHaveLength(50); // the default limit, as before
+    expect(list[0]?.newsId).toBe("p59");
+    expect(list[0]).not.toHaveProperty("categories");
   });
 });

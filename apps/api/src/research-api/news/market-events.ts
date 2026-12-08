@@ -21,6 +21,9 @@ const CalendarFileSchema = z.object({
       /** What the source page says — kept in the file, not in the database. */
       evidence: z.string().min(1),
       source: z.string().url(),
+      timeSource: z.string().url().optional(),
+      /** What the time's page says — kept in the file, not in the database. */
+      timeEvidence: z.string().min(1).optional(),
     }),
   ),
 });
@@ -35,6 +38,9 @@ export function loadMarketEvents(
     title: e.title,
     symbols: e.symbols,
     source: e.source,
+    ...(e.time === undefined
+      ? {}
+      : { time: e.time, timeBasis: e.timeBasis, timeSource: e.timeSource }),
   }));
 }
 

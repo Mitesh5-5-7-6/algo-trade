@@ -147,6 +147,21 @@ describe("QueuedNotifier (task 16.2)", () => {
       expect(h.errors[0]?.context).toMatchObject({ title: "fill" });
     });
 
+    it("a full queue drops a plain INFO before a ringing one (20.12)", async () => {
+      const h = harness({ capacity: 2 });
+      h.t.hold();
+      h.notifier.notify(note("INFO", "in flight"));
+      h.notifier.notify({ ...note("INFO", "reminder"), ring: true }); // older
+      h.notifier.notify(note("INFO", "fill"));
+      h.notifier.notify(note("WARNING", "rejected"));
+      h.t.release();
+      await h.notifier.idle();
+      // Ranked as a WARNING: kept over the newer plain INFO, and sent
+      // before the WARNING that arrived after it.
+      expect(h.t.sent).toEqual(["in flight", "reminder", "rejected"]);
+      expect(h.errors[0]?.context).toMatchObject({ title: "fill" });
+    });
+
     it("never holds more than its capacity", () => {
       const h = harness({ capacity: 3 });
       h.t.hold();

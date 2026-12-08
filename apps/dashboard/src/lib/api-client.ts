@@ -2,6 +2,8 @@ import type {
   AppliedLesson,
   ChartAnalysis,
   Lesson,
+  MarketEvent,
+  MarketNewsView,
   Order,
   Position,
   PreMarketCheck,

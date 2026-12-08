@@ -134,4 +134,29 @@ export function registerResearchRelay(
     const { status, payload } = await relay("POST", "/scan", request.body);
     return reply.status(status).send(payload);
   });
+
+  // The News page (PLAN.md 20.12): the calendar's events and the market
+  // view of the headlines, each with the request's query string as given —
+  // the research service checks it.
+  const query = (url: string): string => {
+    const at = url.indexOf("?");
+    return at === -1 ? "" : url.slice(at);
+  };
+  app.get("/research/events", async (request, reply) => {
+    const { status, payload } = await relay(
+      "GET",
+      `/events${query(request.url)}`,
+      undefined,
+    );
+    return reply.status(status).send(payload);
+  });
+
+  app.get("/research/news", async (request, reply) => {
+    const { status, payload } = await relay(
+      "GET",
+      `/news${query(request.url)}`,
+      undefined,
+    );
+    return reply.status(status).send(payload);
+  });
 }

@@ -16,11 +16,36 @@ describe("event catalog (plan/09 §6)", () => {
   // events (feed silent/recovered, trading halted/resumed, token
   // missing/restored) so the operator can be told; 22 since TRADE_CARD
   // (2026-11-18), the approved entry as a card; 23 since PRE_MARKET_CHECK
-  // (PLAN.md 20.11), the morning's check. The count is asserted literally so
+  // (PLAN.md 20.11), the morning's check; 24 since EVENT_REMINDER (PLAN.md
+  // 20.12), a timed event 15 minutes away. The count is asserted literally so
   // adding an event is always a deliberate edit here, never a silent one.
-  it("contains exactly the 23 catalogued events, no duplicates", () => {
-    expect(EVENT_NAMES).toHaveLength(23);
-    expect(new Set(EVENT_NAMES).size).toBe(23);
+  it("contains exactly the 24 catalogued events, no duplicates", () => {
+    expect(EVENT_NAMES).toHaveLength(24);
+    expect(new Set(EVENT_NAMES).size).toBe(24);
+  });
+
+  it("an event reminder names the event, its time and how far off it is (20.12)", () => {
+    const reminder = {
+      date: "2026-12-04",
+      time: "10:00",
+      kind: "RBI_POLICY",
+      title: "RBI MPC policy decision",
+      timeBasis: "USUAL",
+      minutesTo: 15,
+      source: "https://www.rbi.org.in/x",
+      mode: "paper",
+    } as const;
+    expect(EVENT_PAYLOAD_SCHEMAS.EVENT_REMINDER.parse(reminder)).toEqual(
+      reminder,
+    );
+    for (const bad of [
+      { ...reminder, time: "10am" },
+      { ...reminder, kind: "ELECTION" },
+      { ...reminder, minutesTo: -1 },
+    ])
+      expect(EVENT_PAYLOAD_SCHEMAS.EVENT_REMINDER.safeParse(bad).success).toBe(
+        false,
+      );
   });
 
   it("has a payload schema for every event name", () => {
