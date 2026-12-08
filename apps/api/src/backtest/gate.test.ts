@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { BacktestMetrics } from "./metrics.js";
-import { judge } from "./gate.js";
+import { judge, judgeOutOfSample } from "./gate.js";
 import type { WalkForwardResult } from "./walk-forward.js";
 
 /** Task 13.5 (design D6, Q1): the standard gate, each criterion with its value. */
 const metrics = (over: Partial<BacktestMetrics> = {}): BacktestMetrics => ({
-  metricsVersion: "1",
+  metricsVersion: "2",
   trades: 60,
   sessions: 160,
   wins: 33,
@@ -23,6 +23,11 @@ const metrics = (over: Partial<BacktestMetrics> = {}): BacktestMetrics => ({
   averageWin: 400,
   averageLoss: -266.67,
   profitFactor: 1.84,
+  realisedRR: 1.5,
+  costShare: 0.33,
+  longestLosingStreak: 4,
+  longestUnderwaterTrades: 12,
+  shuffledDrawdown: { p5: 20_000, p50: 28_000, p95: 41_000 },
   sharpe: 1.6,
   sortino: 2.4,
   maxDrawdown: 30_000,
@@ -142,5 +147,23 @@ describe("the validation gate (13.5, D6)", () => {
       judge(wf({}, { expectancy: 40 }, { expectancy: null, trades: 0 }))
         .verdict,
     ).toBe("PASS");
+  });
+});
+
+/** The virtual book's check (PLAN.md 17.13) judges its own pooled months by the same gate. */
+describe("judgeOutOfSample", () => {
+  it("is the gate itself: the same verdict as judge on the same metrics", () => {
+    for (const run of [
+      wf(),
+      wf({ maxDrawdownPct: 0.2 }),
+      wf({}, { expectancy: -1 }, { expectancy: 500 }),
+    ]) {
+      expect(judgeOutOfSample(run.outOfSample, run.fingerprint)).toEqual(
+        judge(run),
+      );
+    }
+    expect(
+      judgeOutOfSample(wf({ maxDrawdownPct: 0.2 }).outOfSample, "x").failed,
+    ).toEqual(["maxDrawdown"]);
   });
 });

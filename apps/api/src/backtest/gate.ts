@@ -40,7 +40,19 @@ const show = (x: number | null, places = 2): string =>
  * paper validation; neither verdict changes any strategy.
  */
 export function judge(wf: WalkForwardResult): ValidationVerdict {
-  const { normal, stressed, baseline } = wf.outOfSample;
+  return judgeOutOfSample(wf.outOfSample, wf.fingerprint);
+}
+
+/**
+ * The same gate on an out-of-sample record that did not come from
+ * {@link walkForward} — the virtual book's check (PLAN.md 17.13) walks its own
+ * folds. One set of criteria, so the two can never judge differently.
+ */
+export function judgeOutOfSample(
+  oos: WalkForwardResult["outOfSample"],
+  fingerprint: string,
+): ValidationVerdict {
+  const { normal, stressed, baseline } = oos;
   const criteria: Criterion[] = [
     {
       name: "trades",
@@ -99,7 +111,7 @@ export function judge(wf: WalkForwardResult): ValidationVerdict {
   const failed = criteria.filter((c) => !c.held).map((c) => c.name);
   return {
     gateVersion: VALIDATION_GATE_VERSION,
-    walkForwardFingerprint: wf.fingerprint,
+    walkForwardFingerprint: fingerprint,
     verdict: failed.length === 0 ? "PASS" : "FAIL",
     criteria,
     failed,

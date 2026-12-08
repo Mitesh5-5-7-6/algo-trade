@@ -36,7 +36,7 @@ const m = backtestMetrics(TRADES, {
 describe("backtest metrics (13.1, D2)", () => {
   it("counts, P&L, returns and costs", () => {
     expect(m).toMatchObject({
-      metricsVersion: "1",
+      metricsVersion: "2",
       trades: 3,
       sessions: 4,
       wins: 2,
@@ -53,6 +53,15 @@ describe("backtest metrics (13.1, D2)", () => {
       profitFactor: 5,
       averageHoldMinutes: 30,
     });
+  });
+
+  it("skill 3's checks (14.46): realised reward to risk, costs' share, streaks and reshuffled drawdowns", () => {
+    expect(m.realisedRR).toBe(2.5); // average win 250 ÷ average loss 100
+    expect(m.costShare).toBeCloseTo(60 / 460, 4); // charges 45 + slippage 15, of gross 460
+    expect(m.longestLosingStreak).toBe(1);
+    expect(m.longestUnderwaterTrades).toBe(1);
+    // One loss of 100: every order of these trades falls exactly 100.
+    expect(m.shuffledDrawdown).toEqual({ p5: 100, p50: 100, p95: 100 });
   });
 
   it("expectancy with its interval and one-sided p", () => {

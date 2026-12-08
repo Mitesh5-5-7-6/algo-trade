@@ -4,6 +4,7 @@ import type {
   Candle,
   SignalContext,
   Signal,
+  StraddleReading,
 } from "@neelkanth/core";
 import { LessonDesk } from "./lesson-desk.js";
 
@@ -42,10 +43,12 @@ function desk(
     lessons?: AppliedLesson[];
     prices?: Record<string, number>;
     failPersist?: boolean;
+    straddle?: StraddleReading | null;
   } = {},
 ) {
   const kept: SignalContext[] = [];
   const errors: unknown[] = [];
+  const reads: Array<[string, number]> = [];
   const prices: Record<string, number> = {
     "NSE:NIFTYBANK-INDEX": 51_000,
     // Four of five banks down on the day: against a call.
@@ -82,8 +85,16 @@ function desk(
       return Promise.resolve();
     },
     onError: (e) => errors.push(e),
+    ...(over.straddle === undefined
+      ? {}
+      : {
+          readStraddle: (underlying: string, at: number) => {
+            reads.push([underlying, at]);
+            return over.straddle ?? null;
+          },
+        }),
   });
-  return { d, kept, errors };
+  return { d, kept, errors, reads };
 }
 
 const signal = (over: Partial<Signal> = {}): Signal => ({
@@ -188,6 +199,41 @@ describe("the lesson desk (14.26, 14.28)", () => {
     expect(d.verdictFor(signal())).toBeNull();
     await Promise.resolve();
     expect(kept).toHaveLength(1);
+  });
+
+  it("keeps the straddle regime in force with the conditions, and judges nothing by it (14.43)", async () => {
+    const reading: StraddleReading = {
+      version: "1",
+      asOf: NOW - 60_000,
+      strike: 51_000,
+      expiry: Date.UTC(2026, 11, 29, 10),
+      expiryDay: false,
+      straddle: 1_200,
+      vwap: 1_250,
+      call: 610,
+      put: 590,
+      pcrChange: 1.4,
+      iv: 0.15,
+      regime: "SIDEWAYS",
+      direction: null,
+    };
+    const { d, kept, reads } = desk({ straddle: reading });
+    await d.refreshDay(NOW);
+    d.judge(signal(), "INDEX_OPTION_MOMENTUM", NOW);
+    // No lesson applied: no verdict, whatever the regime says.
+    expect(d.verdictFor(signal())).toBeNull();
+    await Promise.resolve();
+    expect(reads).toEqual([["BANKNIFTY", NOW]]);
+    expect(kept[0]?.straddle).toEqual(reading);
+  });
+
+  it("keeps no straddle reading when there is none yet", async () => {
+    const { d, kept } = desk({ straddle: null });
+    await d.refreshDay(NOW);
+    d.judge(signal(), "INDEX_OPTION_MOMENTUM", NOW);
+    await Promise.resolve();
+    expect(kept).toHaveLength(1);
+    expect(kept[0]).not.toHaveProperty("straddle");
   });
 
   it("never throws into the order path when keeping fails", async () => {

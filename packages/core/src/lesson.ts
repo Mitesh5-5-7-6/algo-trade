@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { eventKindsOn, type DayContext } from "./day-context.js";
 import { heavyweightsOf, type HeavyweightBreadth } from "./heavyweights.js";
+import { StraddleReadingSchema } from "./straddle-regime.js";
 
 /**
  * The learning system (PLAN.md 14.26–14.28, operator decision 2026-11-28,
@@ -306,6 +307,12 @@ export const SignalContextSchema = z.object({
   symbol: z.string().min(1),
   ts: z.number().int().nonnegative(),
   features: SignalFeaturesSchema,
+  /**
+   * Skill 5's straddle regime in force when the signal fired (PLAN.md 14.43),
+   * kept so a losing trade can be traced to the regime. Absent before 14.43
+   * and before the day's first reading. No lesson or check reads it yet.
+   */
+  straddle: StraddleReadingSchema.optional(),
   /** Each active lesson's verdict on this signal. */
   lessons: z.array(
     z.object({

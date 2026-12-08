@@ -37,6 +37,21 @@ export class OptionChainSnapshotsRepository {
     return result.upsertedCount === 1;
   }
 
+  /**
+   * The instant of an underlying's latest snapshot; null when none is kept.
+   * The straddle page shows the latest session before today's first slot
+   * and on a holiday (PLAN.md 14.43).
+   */
+  async latestAsOf(underlying: string): Promise<number | null> {
+    const doc = await this.collection
+      .find({ underlying }, { projection: { _id: 0, asOf: 1 } })
+      .sort({ asOf: -1 })
+      .limit(1)
+      .next();
+    const asOf: unknown = doc?.["asOf"];
+    return typeof asOf === "number" ? asOf : null;
+  }
+
   /** One underlying's snapshots in [from, to), oldest first. */
   async findRange(
     underlying: string,

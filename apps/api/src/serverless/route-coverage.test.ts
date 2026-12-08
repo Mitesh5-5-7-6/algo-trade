@@ -19,6 +19,8 @@ const DASHBOARD_CALLS: ReadonlyArray<readonly [string, string]> = [
   ["GET", "/trade-cards"],
   ["GET", "/pre-market"],
   ["GET", "/chart"],
+  ["GET", "/straddle"],
+  ["GET", "/risk/guards"],
   ["GET", "/activity"],
   ["GET", "/strategies"],
   ["GET", "/strategies/stats"],

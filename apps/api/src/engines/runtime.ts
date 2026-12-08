@@ -46,6 +46,7 @@ import {
 import type { Broker, HistoryProvider } from "@neelkanth/broker";
 import { fyersNormalizer } from "./fyers-normalizer.js";
 import { OptionChainArchiver } from "./option-chain-archiver.js";
+import { StraddleDesk } from "./straddle-desk.js";
 import {
   portfolioForStrategy,
   EquityCurveTracker,
@@ -103,6 +104,9 @@ import {
 } from "./expiry-settlement.js";
 import type { RuntimeControls } from "../control-plane/controls.js";
 import { INDEX_OF, LessonDesk } from "../learning/lesson-desk.js";
+
+/** The underlyings whose option chain is kept (14.23) and read for the straddle regime (14.43). */
+const ARCHIVED_UNDERLYINGS = ["NIFTY", "BANKNIFTY"] as const;
 
 const IST_OFFSET_MS = (5 * 60 + 30) * 60_000;
 /**
@@ -695,6 +699,17 @@ export async function startEngineRuntime(deps: {
     onError,
   });
 
+  // --- Skill 5's straddle regime (PLAN.md 14.43) — off the order path ---
+  // Fed by the option chain the archiver keeps every 5 minutes (below); its
+  // reading is kept with each entry signal's conditions and judged by nothing.
+  const optionChainArchive = new OptionChainSnapshotsRepository(db);
+  const straddleDesk = new StraddleDesk({
+    load: (underlying, from, to) =>
+      optionChainArchive.findRange(underlying, from, to),
+    onError,
+  });
+  void straddleDesk.load(ARCHIVED_UNDERLYINGS, Date.now());
+
   // --- The learning system's trading side (PLAN.md 14.26, 14.28) ---
   const appliedLessons = new AppliedLessonsRepository(db);
   const signalContexts = new SignalContextsRepository(db);
@@ -717,6 +732,7 @@ export async function startEngineRuntime(deps: {
       : { fetchDayContext: deps.fetchDayContext }),
     readActiveLessons: () => appliedLessons.findActive(),
     persistContext: (context) => signalContexts.insert(context),
+    readStraddle: (underlying, now) => straddleDesk.reading(underlying, now),
     onError,
   });
   await lessonDesk.refreshLessons();
@@ -1069,12 +1085,11 @@ export async function startEngineRuntime(deps: {
   };
 
   // --- The option chain, kept every 5 minutes for research (PLAN.md 14.23) ---
-  const optionChainArchive = new OptionChainSnapshotsRepository(db);
   optionChainArchive.ensureIndexes().catch((error: unknown) => {
     onError(error, { where: "optionChainArchive.ensureIndexes" });
   });
   const optionChainArchiver = new OptionChainArchiver({
-    underlyings: ["NIFTY", "BANKNIFTY"],
+    underlyings: ARCHIVED_UNDERLYINGS,
     everyMs: 5 * 60_000,
     read: async (underlying) => {
       const snapshot =
@@ -1084,7 +1099,10 @@ export async function startEngineRuntime(deps: {
         deps.liveState.optionChains.set(underlying, snapshot);
       return snapshot;
     },
-    keep: (snapshot) => optionChainArchive.insert(snapshot),
+    keep: (snapshot) => {
+      straddleDesk.add(snapshot);
+      return optionChainArchive.insert(snapshot);
+    },
     onError,
   });
 

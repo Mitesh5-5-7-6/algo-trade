@@ -6,9 +6,14 @@ import {
   normalQuantile,
   sampleStdDev,
 } from "../validation/stats.js";
+import { runStats, shuffledDrawdowns } from "./robustness.js";
 
 /** Bumped whenever a metric's definition changes (Phase 13 D2). */
-export const BACKTEST_METRICS_VERSION = "1";
+export const BACKTEST_METRICS_VERSION = "2";
+
+/** Reshuffles of the trade order behind `shuffledDrawdown`, and their fixed seed. */
+export const SHUFFLE_RUNS = 1_000;
+const SHUFFLE_SEED = 1446;
 
 /** Sessions a year, for annualising (spec §8.1). */
 export const SESSIONS_PER_YEAR = 252;
@@ -37,6 +42,16 @@ export interface BacktestMetrics {
   averageLoss: number | null;
   /** Gross wins over gross losses; null when there is no losing Trade. */
   profitFactor: number | null;
+  /** Average win ÷ average loss, as realised (skill 3: not the nominal target ÷ stop). Since v2. */
+  realisedRR: number | null;
+  /** Charges and slippage ÷ gross, when gross is positive. Since v2. */
+  costShare: number | null;
+  /** The most losing Trades in a row. Since v2. */
+  longestLosingStreak: number;
+  /** The most Trades in a row below the last high of cumulative net. Since v2. */
+  longestUnderwaterTrades: number;
+  /** Max drawdown's 5th / 50th / 95th percentile over the Trades reshuffled. Since v2. */
+  shuffledDrawdown: { p5: number; p50: number; p95: number };
   /** Annualised, from daily net returns over every session — idle ones too. */
   sharpe: number | null;
   sortino: number | null;
@@ -134,6 +149,9 @@ export function backtestMetrics(
     regimes.set(regime, r);
   }
 
+  const costs = sum(closed.map((t) => t.charges + t.slippage));
+  const runs = runStats(nets);
+  const shuffled = shuffledDrawdowns(nets, SHUFFLE_RUNS, SHUFFLE_SEED);
   const expectancy = n === 0 ? null : net / n;
   const sd = n < 2 ? null : sampleStdDev(nets);
   const z = normalQuantile(0.975);
@@ -167,6 +185,20 @@ export function backtestMetrics(
       losses.length === 0 ? null : round(sum(losses) / losses.length, 2),
     profitFactor:
       losses.length === 0 ? null : round(sum(wins) / Math.abs(sum(losses))),
+    realisedRR:
+      wins.length === 0 || losses.length === 0
+        ? null
+        : round(
+            sum(wins) / wins.length / (Math.abs(sum(losses)) / losses.length),
+          ),
+    costShare: gross > 0 ? round(costs / gross) : null,
+    longestLosingStreak: runs.longestLosingStreak,
+    longestUnderwaterTrades: runs.longestUnderwaterTrades,
+    shuffledDrawdown: {
+      p5: round(shuffled.p5, 2),
+      p50: round(shuffled.p50, 2),
+      p95: round(shuffled.p95, 2),
+    },
     sharpe: sdDaily === 0 ? null : round((meanDaily / sdDaily) * annual),
     sortino: downside === 0 ? null : round((meanDaily / downside) * annual),
     maxDrawdown: round(maxDrawdown, 2),
