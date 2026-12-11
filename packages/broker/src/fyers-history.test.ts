@@ -249,6 +249,19 @@ describe("getHistory — normalization", () => {
     expect(calls[0]?.headers["Authorization"]).toBe("APP-100:tok");
   });
 
+  it("asks for resolution 3 for 3-minute bars (PLAN.md 17.15)", async () => {
+    const { fetchImpl, calls } = scriptedFetch([
+      { body: { s: "ok", candles: [] } },
+    ]);
+    await provider({ fetch: fetchImpl }).getHistory({
+      ...request,
+      interval: "3m",
+    });
+    expect(new URL(calls[0]?.url ?? "").searchParams.get("resolution")).toBe(
+      "3",
+    );
+  });
+
   /**
    * Research only (§7.2 Q3). The row's stamp is FYERS's own for "D":
    * 00:00 UTC of the IST date — 05:30 IST, outside the session hours an

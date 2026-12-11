@@ -61,7 +61,11 @@ export function buildPool(
   const session = options.session ?? NSE_DEFAULT_SESSION;
   const interval = options.intervalMinutes ?? 5;
   const openMinute = parseHHMM(session.open);
-  const barsPerSession = (parseHHMM(session.close) - openMinute) / interval;
+  // Rounded up: an hour's grid from 09:15 ends on the 15:15 quarter-hour,
+  // the session's seventh bar (17.15). Every other interval divides the day.
+  const barsPerSession = Math.ceil(
+    (parseHHMM(session.close) - openMinute) / interval,
+  );
   const special = new Set(session.specialSessions ?? []);
 
   const byDate = new Map<string, Candle[]>();

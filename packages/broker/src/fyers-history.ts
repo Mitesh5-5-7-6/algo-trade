@@ -52,6 +52,7 @@ const DAY_MS = 86_400_000;
 /** FYERS resolution codes, keyed by our interval. */
 const RESOLUTION: Record<CandleInterval, string> = {
   "1m": "1",
+  "3m": "3",
   "5m": "5",
   "15m": "15",
   "30m": "30",

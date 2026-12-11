@@ -74,6 +74,7 @@ export const CANDLE_SOURCE_RANK: Readonly<Record<CandleSource, number>> = {
 /** Interval durations in ms. */
 const INTERVAL_MS: Record<CandleInterval, number> = {
   "1m": 60_000,
+  "3m": 180_000,
   "5m": 300_000,
   "15m": 900_000,
   "30m": 1_800_000,

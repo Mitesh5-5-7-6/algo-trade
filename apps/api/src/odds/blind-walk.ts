@@ -3,9 +3,11 @@ import {
   canonicalJson,
   istDateKey,
   istDayStart,
+  intervalMs,
   NSE_DEFAULT_SESSION,
   parseHHMM,
   type Candle,
+  type CandleInterval,
   type RiskLimits,
 } from "@neelkanth/core";
 import { atr } from "@neelkanth/indicators";
@@ -134,10 +136,15 @@ export interface BlindWalkRequest {
    */
   earlier: readonly Candle[];
   /**
-   * The walked day's 5-minute bars from the bell, as far as they go: a
-   * session still running stops short of the close.
+   * The walked day's bars from the bell, as far as they go: a session still
+   * running stops short of the close.
    */
   day: readonly Candle[];
+  /**
+   * The candle size walked (17.15); `earlier` and `day` are bars of it. An
+   * hour's grid from 09:15 ends on the 15:15 quarter-hour. Absent: 5m.
+   */
+  interval?: CandleInterval;
   rule: BlindWalkRule;
   resampling: { replays: number; seed: number; window: number };
   /** Draw only from the most recent N full sessions. Absent: every one held. */
@@ -145,7 +152,25 @@ export interface BlindWalkRequest {
   hours: MarketHours;
   allocatedCapital: number;
   limits: RiskLimits;
+  /**
+   * A candle's plans and odds from an earlier walk of the same day, reused
+   * rather than worked out again, and the new ones added (17.15). Safe
+   * because a candle's plans read only the bars up to it and the sessions
+   * before the day, and those do not change; a live run walking every
+   * minute would otherwise ask the Time Machine again for every candle.
+   */
+  memo?: BlindWalkMemo;
 }
+
+/** One walked candle's blind half, as `memo` keeps it. */
+export interface BlindWalkMemoEntry {
+  row: Omit<BlindWalkRow, "ce" | "pe">;
+  ce: Omit<BlindWalkSide, "outcome">;
+  pe: Omit<BlindWalkSide, "outcome">;
+  pool: SetupOddsManifest["pool"];
+}
+
+export type BlindWalkMemo = Map<string, BlindWalkMemoEntry>;
 
 /** The Time Machine's resampled answer for one plan, as it printed it. */
 export interface BlindWalkOdds {
@@ -217,6 +242,8 @@ export interface BlindWalkManifest {
   version: string;
   symbol: string;
   date: string;
+  /** The candle size, when not 5m: a 5-minute walk's fingerprint is as before 17.15. */
+  interval?: CandleInterval;
   rule: BlindWalkRule;
   resampling: { replays: number; seed: number; window: number };
   lookbackSessions: number | null;
@@ -256,7 +283,7 @@ export function closedBars(
 ): { closed: Candle[]; forming: Candle[] } {
   const sorted = [...bars].sort((a, b) => a.ts - b.ts);
   const first = sorted.findIndex((bar) => {
-    const over = bar.ts + 300_000;
+    const over = bar.ts + intervalMs(bar.interval);
     return (
       over > now ||
       (bar.ingestedAt !== undefined && bar.ingestedAt < over + STORE_GRACE_MS)
@@ -347,7 +374,11 @@ export async function blindWalk(
   whole("lookbackSessions", request.lookbackSessions);
   const session = NSE_DEFAULT_SESSION;
   const open = parseHHMM(session.open);
-  const barsPerSession = (parseHHMM(session.close) - open) / 5;
+  const interval = request.interval ?? "5m";
+  const width = intervalMs(interval);
+  const minutes = width / 60_000;
+  // An hour's grid ends on the 15:15 quarter-hour, its seventh bar.
+  const barsPerSession = Math.ceil((parseHHMM(session.close) - open) / minutes);
   const firstTs = istDayStart(date) + open * 60_000;
 
   const day = [...request.day].sort((a, b) => a.ts - b.ts);
@@ -357,16 +388,30 @@ export async function blindWalk(
     if (
       i >= barsPerSession ||
       bar.symbol !== symbol ||
-      bar.interval !== "5m" ||
-      bar.ts !== firstTs + i * 300_000
+      bar.interval !== interval ||
+      bar.ts !== firstTs + i * width
     )
       throw new OddsRefusal(
-        `the ${date} bars of ${symbol} are not the regular 5-minute grid from ${session.open}: bar ${String(i)} is ${bar.symbol} ${bar.interval} at ${clock(bar.ts)}`,
+        `the ${date} bars of ${symbol} are not the regular ${String(minutes)}-minute grid from ${session.open}: bar ${String(i)} is ${bar.symbol} ${bar.interval} at ${clock(bar.ts)}`,
       );
   });
   const earlier = request.earlier
     .filter((c) => c.symbol === symbol && istDateKey(c.ts) < date)
     .sort((a, b) => a.ts - b.ts);
+  // What a candle's blind half depends on besides its own bars, so a memo
+  // entry is only read back by a walk that would work out the same.
+  // The day's bars to a candle are chained, so any change to one of them
+  // misses the memo for that candle and every one after it.
+  const memoBase = canonicalJson({
+    symbol,
+    date,
+    interval,
+    rule,
+    resampling: request.resampling,
+    lookbackSessions: request.lookbackSessions ?? null,
+    earlier: [earlier.length, earlier[0]?.ts ?? null, earlier.at(-1)?.ts ?? null],
+  });
+  let chain = createHash("sha256").update(memoBase).digest("hex");
 
   // Pass 1, blind: what each candle's plans were, and their odds.
   const blind: Omit<BlindWalkRow, "ce" | "pe">[] = [];
@@ -377,9 +422,23 @@ export async function blindWalk(
   let pool: SetupOddsManifest["pool"] | null = null;
   const walked = Math.min(day.length, barsPerSession - 1);
   for (let k = 0; k < walked; k += 1) {
+    const latest = day[k];
+    if (latest === undefined) throw new Error("a walked candle lost its bar");
+    chain = createHash("sha256")
+      .update(
+        `${chain}|${canonicalJson([latest.ts, latest.open, latest.high, latest.low, latest.close])}`,
+      )
+      .digest("hex");
+    const kept = request.memo?.get(chain);
+    if (kept !== undefined) {
+      pool ??= kept.pool;
+      blind.push(kept.row);
+      sides.push({ ce: kept.ce, pe: kept.pe });
+      continue;
+    }
     const known = day.slice(0, k + 1);
     const { atr: range, ce, pe } = plansAt(earlier, known, rule);
-    const time = clock(firstTs + (k + 1) * 300_000);
+    const time = clock(firstTs + (k + 1) * width);
     const ask = (side: "LONG" | "SHORT", levels: PlanLevels) =>
       runSetupOdds({
         plan: { symbol, side, ...levels, date, time },
@@ -395,17 +454,20 @@ export async function blindWalk(
     const ceRun = await ask("LONG", ce);
     const peRun = await ask("SHORT", pe);
     pool ??= ceRun.manifest.pool;
-    blind.push({
+    const row = {
       bar: k,
-      candle: clock(firstTs + k * 300_000),
+      candle: clock(firstTs + k * width),
       time,
       close: known[k]?.close ?? Number.NaN,
       atr: range,
-    });
-    sides.push({
-      ce: { side: "LONG", ...ce, odds: oddsOf(ceRun) },
-      pe: { side: "SHORT", ...pe, odds: oddsOf(peRun) },
-    });
+    };
+    const both = {
+      ce: { side: "LONG" as const, ...ce, odds: oddsOf(ceRun) },
+      pe: { side: "SHORT" as const, ...pe, odds: oddsOf(peRun) },
+    };
+    blind.push(row);
+    sides.push(both);
+    request.memo?.set(chain, { row, ...both, pool: ceRun.manifest.pool });
   }
   if (pool === null)
     throw new OddsRefusal(`no candle of ${date} has a bar after it to walk`);
@@ -422,10 +484,19 @@ export async function blindWalk(
     };
   });
 
+  // Grouped once: a year of 1-minute bars read per pool date is slow.
+  const byDate = new Map<string, Candle[]>();
+  for (const c of earlier) {
+    const key = istDateKey(c.ts);
+    const bars = byDate.get(key);
+    if (bars === undefined) byDate.set(key, [c]);
+    else bars.push(c);
+  }
   const manifest: BlindWalkManifest = {
     version: BLIND_WALK_VERSION,
     symbol,
     date,
+    ...(interval === "5m" ? {} : { interval }),
     rule,
     resampling: request.resampling,
     lookbackSessions: request.lookbackSessions ?? null,
@@ -434,11 +505,7 @@ export async function blindWalk(
     complete,
     frozenClose: frozenClose(day, barsPerSession),
     poolFrozenCloses: pool.dates.filter(
-      (d) =>
-        frozenClose(
-          earlier.filter((c) => istDateKey(c.ts) === d),
-          barsPerSession,
-        ) !== null,
+      (d) => frozenClose(byDate.get(d) ?? [], barsPerSession) !== null,
     ).length,
   };
   const summary = {

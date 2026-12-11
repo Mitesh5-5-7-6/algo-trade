@@ -6,6 +6,7 @@ import {
   ConfidenceSchema,
   ExecutionOutcomeSchema,
   hasTrustedVolume,
+  intervalMs,
   OrderSchema,
   ORDER_TERMINAL_STATUSES,
   PositionSchema,
@@ -59,6 +60,21 @@ describe("market shapes", () => {
     const tick = { symbol: "NSE:INFY-EQ", ltp: 1500.5, volume: 100, ts };
     expect(TickSchema.safeParse(tick).success).toBe(true);
     expect(TickSchema.safeParse({ ...tick, ltp: 0 }).success).toBe(false);
+  });
+
+  it("knows the 3-minute candle, 180 seconds wide (PLAN.md 17.15)", () => {
+    const candle = {
+      symbol: "NSE:NIFTY50-INDEX",
+      interval: "3m",
+      open: 1,
+      high: 2,
+      low: 0.5,
+      close: 1.5,
+      volume: 10,
+      ts,
+    };
+    expect(CandleSchema.safeParse(candle).success).toBe(true);
+    expect(intervalMs("3m")).toBe(180_000);
   });
 
   it("rejects a candle with an unknown interval", () => {
