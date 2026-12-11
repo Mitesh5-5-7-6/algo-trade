@@ -62,6 +62,10 @@ const inr = (value: number): string =>
 const signedInr = (value: number): string =>
   `${value < 0 ? "-" : "+"}${inr(Math.abs(value))}`;
 
+/** The once-a-day key of an event reminder (PLAN.md 20.12). */
+export const reminderKey = (date: string, kind: string, time: string): string =>
+  `reminder:${date}:${kind}:${time}`;
+
 export async function subscribeCatalogue(deps: CatalogueDeps): Promise<void> {
   const windowMs = deps.windowMs ?? 60_000;
   const riskBurst = deps.riskBurst ?? 5;
@@ -169,6 +173,22 @@ export async function subscribeCatalogue(deps: CatalogueDeps): Promise<void> {
         "Signals, not predictions; information, not advice.",
       ].join("\n"),
     );
+  });
+  // A timed scheduled event 15 minutes away (PLAN.md 20.12), to the
+  // operations chat. It rings, and goes whether or not INFO is on: a
+  // reminder the operator asked for. The key lets a restart's resend be
+  // recognised as the same reminder.
+  await deps.bus.subscribe("EVENT_REMINDER", ({ payload }) => {
+    const usual = payload.timeBasis === "USUAL";
+    deps.notifier.notify({
+      severity: "INFO",
+      ring: true,
+      mode: deps.mode,
+      title: `${payload.title} at ${payload.time}${usual ? " (usually)" : ""} — in ${String(payload.minutesTo)} min`,
+      body: `${usual ? "Its usual time, not one announced for this meeting. " : ""}Source: ${payload.source}`,
+      dedupeKey: reminderKey(payload.date, payload.kind, payload.time),
+      chat: "operations",
+    });
   });
   await deps.bus.subscribe("POSITION_UPDATED", ({ payload }) => {
     if (payload.status !== "CLOSED") return;

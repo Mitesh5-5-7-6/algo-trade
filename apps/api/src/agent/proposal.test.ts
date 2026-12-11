@@ -229,8 +229,12 @@ describe("the real catalog (12.1, D3)", () => {
     );
     expect([...catalog.strategies].sort()).toEqual([
       "EMA_CROSSOVER",
+      "GAP_UP",
       "ORB",
       "RSI",
+      "SUPERTREND",
+      "VOLUME_BREAKOUT",
+      "VWAP",
     ]);
   });
 

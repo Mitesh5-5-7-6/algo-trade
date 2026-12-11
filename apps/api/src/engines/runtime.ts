@@ -3,6 +3,7 @@ import type {
   BrokerConnectionState,
   Candle,
   CandleInterval,
+  MarketEvent,
   TradeMode,
   RiskLimits,
   RiskRules,
@@ -95,6 +96,7 @@ import { optionUnderlyingOf } from "../signals/trade-card.js";
 import { oddsForCard, type AskOdds } from "../signals/card-odds.js";
 import { cardWithGreeks } from "../signals/card-greeks.js";
 import { PreMarketDesk } from "../pre-market/pre-market-desk.js";
+import { EventReminderDesk } from "../pre-market/event-reminder-desk.js";
 import {
   expiryCloseTs,
   planExpirySettlements,
@@ -247,6 +249,13 @@ export async function startEngineRuntime(deps: {
    * morning read (PLAN.md 20.10). Absent, lessons needing it say "unknown".
    */
   fetchDayContext?: (date: string) => Promise<unknown>;
+  /**
+   * One date's scheduled events from the research service (PLAN.md 20.12),
+   * for the reminder 15 minutes before each timed one. Absent, no reminders.
+   */
+  fetchEvents?: (date: string) => Promise<MarketEvent[]>;
+  /** Whether a reminder was already delivered, so a restart does not resend it. */
+  reminderSent?: (dedupeKey: string) => Promise<boolean>;
   /**
    * FYERS quotes, up to 50 symbols a call, for the pre-market check (PLAN.md
    * 20.11). Absent — no FYERS broker — the check does not run.
@@ -752,6 +761,20 @@ export async function startEngineRuntime(deps: {
     onError(error, { where: "preMarketChecks.ensureIndexes" });
   });
 
+  // --- Event reminders (PLAN.md 20.12) — off the order path ---
+  const eventReminderDesk =
+    deps.fetchEvents === undefined
+      ? null
+      : new EventReminderDesk({
+          readEvents: deps.fetchEvents,
+          publish: (reminder) =>
+            publish("EVENT_REMINDER", { ...reminder, mode: deps.mode }),
+          ...(deps.reminderSent === undefined
+            ? {}
+            : { alreadySent: deps.reminderSent }),
+          onError,
+        });
+
   // --- Risk Engine ---
   const riskPorts: RiskPorts = {
     readSession: () => Promise.resolve<SessionPhase>(state.session.phase),
@@ -993,6 +1016,7 @@ export async function startEngineRuntime(deps: {
     await tradeCards.setOdds(card.signalId, odds);
     await publish("TRADE_CARD", { ...card, odds, mode: deps.mode });
   }
+
   const runner = new StrategyRunner({
     registry: createStrategyRegistry(),
     ports: strategyPorts,
@@ -1001,6 +1025,20 @@ export async function startEngineRuntime(deps: {
       await indicatorEngine.warmUp(symbol, interval);
     },
     handoff,
+    // A strategy's own trailing stop (e.g. SuperTrend's ratcheting line,
+    // plan/16 §7): written straight onto the live position so the Exit
+    // Engine's next candle-close check reads the updated level — the same
+    // path its own `trail()` uses, just triggered by the strategy instead.
+    updateStop: (strategyId, symbol, stopLoss) => {
+      const position = positionEngine.getPosition(strategyId, symbol);
+      if (position === null) return;
+      positionEngine.setStopLoss(position.positionId, stopLoss);
+      void positions
+        .setStopLoss(position.positionId, stopLoss)
+        .catch((error: unknown) => {
+          onError(error, { where: "updateStop", strategyId, symbol });
+        });
+    },
     nextSignalId: () => `sig_${crypto.randomUUID()}`,
     candleWindow: CANDLE_WINDOW,
     // Live: a strategy waiting on its indicators says so (2026-11-18).
@@ -1845,6 +1883,7 @@ export async function startEngineRuntime(deps: {
       void lessonDesk.refreshDay(now);
       void lessonDesk.refreshLessons(now);
       void preMarketDesk?.tick(now, evaluation.phase);
+      void eventReminderDesk?.tick(now);
       // Once a minute: an expiry's own close settles what it left open.
       if (Math.floor(now / 60_000) !== settleMinute) {
         settleMinute = Math.floor(now / 60_000);

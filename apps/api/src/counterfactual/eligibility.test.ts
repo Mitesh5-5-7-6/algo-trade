@@ -17,14 +17,18 @@ describe("strategy eligibility (6.2, D1)", () => {
 
   it("accounts for every registered strategy", () => {
     expect(rows.map((r) => r.type)).toEqual(createStrategyRegistry().types());
-    expect(rows).toHaveLength(9); // OPEN_DRIVE joined at 14.24
+    expect(rows).toHaveLength(14); // the plain-equity library joined at 16
   });
 
-  it("evaluates the three that trade the analysed instrument", () => {
+  it("evaluates the ones that trade the analysed instrument at 5m", () => {
     expect(rows.filter((r) => r.eligible).map((r) => r.type)).toEqual([
       "EMA_CROSSOVER",
       "RSI",
       "ORB",
+      "VWAP",
+      "GAP_UP",
+      "SUPERTREND",
+      "VOLUME_BREAKOUT",
     ]);
   });
 
@@ -40,6 +44,9 @@ describe("strategy eligibility (6.2, D1)", () => {
       INDEX_OPTION_PCR_OI: "OPTION_CHAIN",
       OPTION_MOMENTUM_SCALPER: "OPTION_CHAIN",
       OPEN_DRIVE: "DERIVATIVE",
+      // Defaults to 15m (its own first reference candle, plan/16 §1) — a
+      // mismatch against this suite's 5m check, not a defect.
+      OHL: "INTERVAL",
     });
     for (const r of rows.filter((x) => !x.eligible))
       expect(r.exclusion?.reason).toContain(r.type);

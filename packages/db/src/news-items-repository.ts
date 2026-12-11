@@ -12,6 +12,11 @@ export interface NewsQuery {
   from?: number;
   /** Published before, epoch ms. */
   to?: number;
+  /**
+   * Only headlines from these feeds, or naming any heavyweight whatever its
+   * feed — the morning read's selection (PLAN.md 20.12, design §9).
+   */
+  feedsOrSymbols?: readonly string[];
   limit: number;
 }
 
@@ -65,6 +70,11 @@ export class NewsItemsRepository {
     if (query.to !== undefined) publishedAt["$lt"] = query.to;
     const filter: Record<string, unknown> = {};
     if (query.symbol !== undefined) filter["symbols"] = query.symbol;
+    if (query.feedsOrSymbols !== undefined)
+      filter["$or"] = [
+        { feed: { $in: [...query.feedsOrSymbols] } },
+        { "symbols.0": { $exists: true } },
+      ];
     if (Object.keys(publishedAt).length > 0)
       filter["publishedAt"] = publishedAt;
     const docs = await this.collection

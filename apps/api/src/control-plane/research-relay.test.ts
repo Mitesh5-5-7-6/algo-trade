@@ -132,6 +132,37 @@ describe("the relay to the research service (17.8)", () => {
     });
   });
 
+  it("relays the events and the market news with their query (20.12)", async () => {
+    const { app, seen } = server((call) =>
+      json(200, { path: new URL(call.url).pathname }),
+    );
+    const events = await app.inject({
+      method: "GET",
+      url: "/research/events?from=2026-12-04&to=2027-01-03",
+      headers: { cookie: "session=operator-secret" },
+    });
+    expect(events.statusCode).toBe(200);
+    expect(events.json()).toEqual({ path: "/events" });
+    const news = await app.inject({
+      method: "GET",
+      url: "/research/news?view=market",
+    });
+    expect(news.json()).toEqual({ path: "/news" });
+    await app.inject({ method: "GET", url: "/research/events" });
+    expect(seen.map((s) => [s.method, s.url, s.body])).toEqual([
+      [
+        "GET",
+        "https://research.example.com/events?from=2026-12-04&to=2027-01-03",
+        undefined,
+      ],
+      ["GET", "https://research.example.com/news?view=market", undefined],
+      ["GET", "https://research.example.com/events", undefined],
+    ]);
+    expect(seen[0]?.headers).toEqual({
+      authorization: `Bearer ${RESEARCH.token}`,
+    });
+  });
+
   it("passes a refused plan back as the operator's to fix", async () => {
     const refusal = {
       error: {
@@ -154,6 +185,8 @@ describe("the relay to the research service (17.8)", () => {
     for (const request of [
       { method: "POST", url: "/research/odds", payload: {} },
       { method: "GET", url: "/research/odds/coverage" },
+      { method: "GET", url: "/research/events" },
+      { method: "GET", url: "/research/news?view=market" },
     ] as const) {
       const response = await app.inject(request);
       expect(response.statusCode).toBe(503);
@@ -173,15 +206,17 @@ describe("the relay to the research service (17.8)", () => {
       () => new Response("<html>bad gateway</html>", { status: 502 }),
     ]) {
       const { app } = server(upstream);
-      const response = await app.inject({
-        method: "POST",
-        url: "/research/odds",
-        payload: {},
-      });
-      expect(response.statusCode).toBe(503);
-      expect(response.json()).toMatchObject({
-        error: { code: "RESEARCH_UNAVAILABLE" },
-      });
+      for (const request of [
+        { method: "POST", url: "/research/odds", payload: {} },
+        { method: "GET", url: "/research/events" },
+        { method: "GET", url: "/research/news?view=market" },
+      ] as const) {
+        const response = await app.inject(request);
+        expect(response.statusCode, request.url).toBe(503);
+        expect(response.json()).toMatchObject({
+          error: { code: "RESEARCH_UNAVAILABLE" },
+        });
+      }
       // The server that relays is still answering.
       expect(
         (await app.inject({ method: "GET", url: "/health/live" })).statusCode,

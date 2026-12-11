@@ -40,6 +40,11 @@ export interface Notification {
   readonly dedupeKey?: string;
   /** Its chat (D8). Absent means operations. */
   readonly chat?: Chat;
+  /**
+   * An INFO that rings and is ranked as a WARNING in the queue (PLAN.md
+   * 20.12): a reminder asked for, not a log line. Absent means INFO is silent.
+   */
+  readonly ring?: boolean;
 }
 
 /** What became of one message (task 16.6, D7). */
@@ -109,6 +114,10 @@ export interface QueuedNotifierDeps {
 }
 
 const RANK: Record<Severity, number> = { CRITICAL: 0, WARNING: 1, INFO: 2 };
+
+/** How urgent a message is in the queue: a ringing INFO as a WARNING. */
+const rank = (n: Notification): number =>
+  n.severity === "INFO" && n.ring === true ? RANK.WARNING : RANK[n.severity];
 
 /**
  * The bounded, paced delivery queue.
@@ -183,12 +192,12 @@ export class QueuedNotifier implements Notifier {
       if (held === undefined) continue;
       const worst = victim === -1 ? undefined : this.queue[victim];
       // Strictly greater: the OLDEST of the lowest severity goes first.
-      if (worst === undefined || RANK[held.severity] > RANK[worst.severity]) {
+      if (worst === undefined || rank(held) > rank(worst)) {
         victim = i;
       }
     }
     const worst = victim === -1 ? undefined : this.queue[victim];
-    if (worst === undefined || RANK[incoming.severity] > RANK[worst.severity]) {
+    if (worst === undefined || rank(incoming) > rank(worst)) {
       return false;
     }
     this.queue.splice(victim, 1);
@@ -226,10 +235,7 @@ export class QueuedNotifier implements Notifier {
       const held = this.queue[i];
       const current = best === -1 ? undefined : this.queue[best];
       if (held === undefined) continue;
-      if (
-        current === undefined ||
-        RANK[held.severity] < RANK[current.severity]
-      ) {
+      if (current === undefined || rank(held) < rank(current)) {
         best = i;
       }
     }
