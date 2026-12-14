@@ -113,4 +113,22 @@ describe("the setup-odds pool (17.2)", () => {
     expect(stamps).toHaveLength(75);
     expect(stamps).toEqual([...stamps].sort((a, b) => a - b));
   });
+
+  it("holds an hourly session as seven bars from 09:15, the last the 15:15 quarter-hour (17.15)", () => {
+    const hourly = (date: string, count = 7): Candle[] =>
+      Array.from({ length: count }, (_, i) => ({
+        ...session(date, 1)[0]!,
+        interval: "60m" as const,
+        ts: istDayStart(date) + (OPEN_MINUTE + 60 * i) * 60_000,
+      }));
+    const pool = buildPool(
+      [...hourly("2026-03-02"), ...hourly("2026-03-03", 6)],
+      { planDate: "2026-03-04", intervalMinutes: 60 },
+    );
+    expect(pool.barsPerSession).toBe(7);
+    expect(pool.sessions.map((s) => s.date)).toEqual(["2026-03-02"]);
+    expect(pool.excluded).toEqual([
+      { date: "2026-03-03", reason: "INCOMPLETE", bars: 6 },
+    ]);
+  });
 });

@@ -14,6 +14,15 @@
  *          book, and replace the day's records. Candles that closed before it
  *          started, or whose cycle failed, are never money trades.
  *   report [--from=… --to=…]  The kept book: balance by day, the T1/T2/T3 table.
+ *   status [--date=YYYY-MM-DD] [--out=<file>] [--follow]  The day's one status
+ *          file (Markdown): the balance, the money trades, every candle's CE and
+ *          PE plan with why it was or was not bought, the shadow book. Reads
+ *          only. --follow rewrites it each time the live run saves a candle,
+ *          until 15:45 IST.
+ *   compare [--date=YYYY-MM-DD | --from=… --to=…] [--out=<file>]
+ *          The four timeframes' kept books side by side (17.15): each money
+ *          book, each shadow by side with its T1/T2/T3 shares, which is ahead.
+ *          Reads only. Absent dates: everything kept.
  *   check  [--from=2025-09-30 --to=2026-12-07] [--iv=0.13] [--slippage=0.5]
  *          [--walk-cache=<file>] [--json]
  *          The Phase 13 check (17.13; design
@@ -22,6 +31,11 @@
  *          judged by the Phase 13 gate; again at IV 0.10 and 0.16. Keeps
  *          nothing in the database; the blind walks (about 20 s a session)
  *          are kept in --walk-cache, a file, and reused.
+ *
+ * --interval=1m|3m|5m|60m (default 5m; PLAN.md 17.15): the candle size, each
+ * its own book and records. 3m candles are built from 1m bars and hourly ones
+ * (09:15 … the 15:15 quarter-hour) from 5m bars, stored and fetched alike;
+ * `check` is 5m only.
  *
  * Settings (defaults are the operator's of 2026-12-08): --trade-sides=PE
  * --last-candle=14:30 --max-stop-atr=1.5 --min-target-odds=0.3
@@ -79,8 +93,8 @@ if (!RESEARCH.test(db.databaseName))
   throw new Error(
     `refusing "${db.databaseName}": the virtual book reads and writes only neelkanth_research or a scratch neelkanth_it_*/neelkanth_ci_* database`,
   );
-if (command !== "day" && command !== "live" && command !== "report" && command !== "check")
-  throw new Error("usage: virtual-book.mts <day|live|report|check> [flags]");
+if (command !== "day" && command !== "live" && command !== "report" && command !== "check" && command !== "status" && command !== "compare")
+  throw new Error("usage: virtual-book.mts <day|live|report|check|status|compare> [flags]");
 
 function required(name: string): string {
   const value = args.get(name);
@@ -129,6 +143,11 @@ const checkRange =
 const basis = (args.get("basis") ?? "premium").toUpperCase();
 if (basis !== "PREMIUM" && basis !== "INDEX")
   throw new Error(`--basis is premium or index; got "${basis}"`);
+const timeframe = (args.get("interval") ?? "5m") as "1m" | "3m" | "5m" | "60m";
+if (!["1m", "3m", "5m", "60m"].includes(timeframe))
+  throw new Error(`--interval is 1m, 3m, 5m or 60m; got "${timeframe}"`);
+if (command === "check" && timeframe !== "5m")
+  throw new Error("check runs on 5-minute candles only");
 
 const resolvers = (args.get("dns") ?? "").split(",").filter(Boolean);
 if (resolvers.length > 0) dns.setServers(resolvers);
@@ -143,6 +162,13 @@ const { parseWeeklyOption } = await import("../dist/virtual-book/premium.js");
 const { DEFAULT_BOOK_SETTINGS } = await import("../dist/virtual-book/settings.js");
 const { CHECK_GRID, bookTradesFor, walkForwardBook } = await import("../dist/virtual-book/check.js");
 const store = await import("../dist/virtual-book/store.js");
+const { renderStatus } = await import("../dist/virtual-book/status.js");
+const { buildCandles, sourceInterval, TIMEFRAMES } = await import("../dist/virtual-book/timeframe.js");
+const { renderComparison } = await import("../dist/virtual-book/compare.js");
+const { contractsToRefresh } = await import("../dist/virtual-book/live-fetch.js");
+/** The bars the timeframe's candles are built from, as stored and fetched. */
+const SOURCE = sourceInterval(timeframe);
+const WIDTH = { "1m": 60_000, "3m": 180_000, "5m": 300_000, "60m": 3_600_000 }[timeframe];
 
 type Side = "CE" | "PE";
 type BookSettings = typeof DEFAULT_BOOK_SETTINGS;
@@ -175,10 +201,10 @@ if (!Number.isInteger(settings.maxLossesPerDay) || settings.maxLossesPerDay < 0)
 const LOT_SIZE = number("lot-size", 65);
 const SYMBOL = "NSE:NIFTY50-INDEX";
 const DAY_MS = 86_400_000;
-const BAR_MS = 300_000;
 const STEP = 50;
 
 const walkSettings = {
+  interval: timeframe,
   rule: DEFAULT_BLIND_WALK_RULE,
   resampling: { replays: 10_000, seed: 0, window: 1 },
   hours: DEFAULT_GLOBAL_SETTINGS.marketHours,
@@ -256,14 +282,14 @@ async function runDay(): Promise<void> {
   if (dayRange === null) throw new Error("unreachable");
   const { from, to } = dayRange;
   const candles = db.collection("candles");
-  const all: Candle[] = await loadCandlesBefore(db, [SYMBOL], "5m", to, 0);
+  const all: Candle[] = await loadCandlesBefore(db, [SYMBOL], SOURCE, to, 0);
   const lastDay = await new CandlesRepository(db).findRange(
     SYMBOL,
-    "5m",
+    SOURCE,
     istDayStart(to),
     istDayStart(to) + DAY_MS,
   );
-  const bars = [...all, ...lastDay];
+  const bars: Candle[] = buildCandles([...all, ...lastDay], timeframe);
   const dates = [...new Set(bars.map((b) => istDateKey(b.ts)))]
     .filter((d) => d >= from && d <= to)
     .sort();
@@ -279,7 +305,7 @@ async function runDay(): Promise<void> {
       let contracts: ReturnType<typeof parseWeeklyOption>[] = [];
       if (basis === "PREMIUM") {
         const symbols = (await candles.distinct("symbol", {
-          interval: "5m",
+          interval: SOURCE,
           ts: { $gte: start, $lt: start + DAY_MS },
           symbol: { $regex: "^NSE:NIFTY\\d{2}[1-9OND]\\d{2}\\d+(CE|PE)$" },
         })) as string[];
@@ -288,7 +314,10 @@ async function runDay(): Promise<void> {
           if (c !== null)
             optionCache.set(
               c.symbol,
-              await new CandlesRepository(db).findRange(c.symbol, "5m", start, start + DAY_MS),
+              buildCandles(
+                await new CandlesRepository(db).findRange(c.symbol, SOURCE, start, start + DAY_MS),
+                timeframe,
+              ),
             );
       }
       const result = runBookDay({
@@ -325,7 +354,7 @@ async function runDay(): Promise<void> {
     return;
   }
   console.log("");
-  console.log(`${dates.length} day(s), ${basis} basis; settings ${JSON.stringify(settings)}`);
+  console.log(`${dates.length} day(s), ${timeframe} candles, ${basis} basis; settings ${JSON.stringify(settings)}`);
   printTable(everything);
 }
 
@@ -444,7 +473,7 @@ async function runCheck(): Promise<void> {
 async function runReport(): Promise<void> {
   const from = args.has("from") ? dateArg("from") : undefined;
   const to = args.has("to") ? dateArg("to") : undefined;
-  const { trades, days } = await store.loadBook(db, from, to);
+  const { trades, days } = await store.loadBook(db, from, to, timeframe);
   if (days.length === 0) {
     console.log("no days kept yet");
     return;
@@ -488,8 +517,9 @@ async function runLive(): Promise<void> {
   if (weekday === 0 || weekday === 6 || holidays.has(date))
     throw new Error(`${date} is not a trading day`);
 
-  const earlier: Candle[] = await loadCandlesBefore(db, [SYMBOL], "5m", date, 0);
-  const lastDate = earlier.length === 0 ? null : istDateKey(earlier[earlier.length - 1]!.ts);
+  const stored: Candle[] = await loadCandlesBefore(db, [SYMBOL], SOURCE, date, 0);
+  const lastDate = stored.length === 0 ? null : istDateKey(stored[stored.length - 1]!.ts);
+  const earlier: Candle[] = buildCandles(stored, timeframe);
   let prev = istDayStart(date) - DAY_MS;
   for (;;) {
     const key = istDateKey(prev + 12 * 3_600_000);
@@ -501,7 +531,7 @@ async function runLive(): Promise<void> {
   if (lastDate !== prevKey)
     throw new Error(
       `the research data ends ${lastDate ?? "nowhere"}, not ${prevKey}, the session before ${date}: backfill it first —\n` +
-        `  FYERS_APP_ID=<the dashboard's app id> node --env-file=../../.env.local scripts/backfill-candles.mts --symbols=${SYMBOL} --interval=5m --from=${prevKey} --to=${prevKey} --max-days=100 --db=neelkanth_research --token-from-db --dns=1.1.1.1`,
+        `  FYERS_APP_ID=<the dashboard's app id> node --env-file=../../.env.local scripts/backfill-candles.mts --symbols=${SYMBOL} --interval=${SOURCE} --from=${prevKey} --to=${prevKey} --max-days=100 --db=neelkanth_research --token-from-db --dns=1.1.1.1`,
     );
 
   const appId = process.env["FYERS_APP_ID"];
@@ -522,28 +552,34 @@ async function runLive(): Promise<void> {
   const fetchBars = async (symbol: string, now: number): Promise<Candle[]> => {
     const got = await provider.getHistory({
       symbol,
-      interval: "5m",
+      interval: SOURCE,
       fromTs: istDayStart(date),
       toTs: now,
     });
-    return closedBars([...got.candles], now).closed;
+    return buildCandles(closedBars([...got.candles], now).closed, timeframe);
   };
   const chooseContract = (spot: number, side: Side, at: number) => {
     const c = master.nearestOption("NIFTY", spot, side, at, settings.strikeOffset, settings.minDaysToExpiry);
     if (c === null || c.strike === undefined || c.expiry === undefined) return null;
     return { symbol: c.symbol, strike: c.strike, expiry: c.expiry, optionType: side, lotSize: c.lotSize };
   };
-  const opening = await store.openingBalance(db, date, settings.capital);
+  const opening = await store.openingBalance(db, date, settings.capital, timeframe);
   console.log(
-    `live ${date}: opening balance ${rupees(opening)}; settings ${JSON.stringify(settings)}; research data to ${prevKey}`,
+    `live ${date}, ${timeframe} candles: opening balance ${rupees(opening)}; settings ${JSON.stringify(settings)}; research data to ${prevKey}`,
   );
 
   const bell = istDayStart(date) + parseHHMM("09:15") * 60_000;
+  const closing = istDayStart(date) + parseHHMM("15:30") * 60_000;
   const optionCache = new Map<string, Candle[]>();
+  // The candles already walked: each later walk asks the Time Machine only
+  // about the new one (on 1-minute candles, 375 a day).
+  const memo = new Map();
   let lastSaved: DayResult | null = null;
-  for (let k = 1; k <= 75; k += 1) {
-    const due = bell + k * BAR_MS + 65_000;
-    const candle = clock(bell + (k - 1) * BAR_MS);
+  const candles = Math.ceil((closing - bell) / WIDTH);
+  for (let k = 1; k <= candles; k += 1) {
+    // An hour's last candle, 15:15, closes with the market at 15:30.
+    const due = Math.min(bell + k * WIDTH, closing) + 65_000;
+    const candle = clock(bell + (k - 1) * WIDTH);
     if (Date.now() > due + 120_000) continue; // long past: never decided on time
     if (Date.now() < due) await sleep(due - Date.now());
     const now = Date.now();
@@ -551,8 +587,8 @@ async function runLive(): Promise<void> {
       const day = await fetchBars(SYMBOL, now);
       if (!day.some((b) => clock(b.ts) === candle))
         throw new Error(`the ${candle} bar has not closed in FYERS's data yet`);
-      const walk = await blindWalk({ symbol: SYMBOL, date, earlier, day, ...walkSettings });
-      const onTime = new Set<string>([...(await store.onTimeCandles(db, date)), candle]);
+      const walk = await blindWalk({ symbol: SYMBOL, date, earlier, day, ...walkSettings, memo });
+      const onTime = new Set<string>([...(await store.onTimeCandles(db, date, timeframe)), candle]);
       const run = () =>
         runBookDay({
           date,
@@ -566,14 +602,13 @@ async function runLive(): Promise<void> {
           settings,
           openingBalance: opening,
         });
-      // First pass names the contracts; their bars are fetched; the second pass is kept.
-      const named = new Set(
-        run().signals.flatMap((s: DayResult["signals"][number]) => (s.contract === null ? [] : [s.contract])),
-      );
-      for (const symbol of named) optionCache.set(symbol, await fetchBars(symbol, now));
+      // First pass names the contracts; those whose bars can still matter are
+      // fetched (FYERS allows 5,000 requests a day); the second pass is kept.
+      for (const symbol of contractsToRefresh(run(), candle, optionCache))
+        optionCache.set(symbol, await fetchBars(symbol, now));
       const result = run();
-      await store.saveDay(db, date, result, settings);
-      await store.markOnTime(db, date, candle, now);
+      await store.saveDay(db, date, result, settings, timeframe);
+      await store.markOnTime(db, date, candle, now, timeframe);
       lastSaved = result;
       const fresh = result.signals.filter(
         (s: DayResult["signals"][number]) => s.candle === candle && s.check.three,
@@ -595,12 +630,87 @@ async function runLive(): Promise<void> {
   }
 }
 
+/**
+ * The day's one status file, from the saved records (it reads only). With
+ * --follow it waits for each save of the live run and rewrites the file —
+ * written to a temporary name and renamed, so a reader never sees half.
+ */
+async function runStatus(): Promise<void> {
+  const date = args.has("date") ? dateArg("date") : istDateKey(Date.now());
+  const out = args.get("out");
+  const follow = flag("follow", false);
+  const end = istDayStart(date) + parseHHMM("15:45") * 60_000;
+  let seen: string | null = null;
+  for (;;) {
+    const { signals, trades, day } = await store.loadDay(db, date, timeframe);
+    const savedAt = day?.["savedAt"] instanceof Date ? day["savedAt"].toISOString() : "";
+    if (savedAt !== seen) {
+      seen = savedAt;
+      const settings = (day?.["settings"] as BookSettings | undefined) ?? DEFAULT_BOOK_SETTINGS;
+      const opening = await store.openingBalance(db, date, settings.capital, timeframe);
+      const text = renderStatus({
+        date,
+        timeframe,
+        updatedAt: Date.now(),
+        settings,
+        openingBalance: opening,
+        closingBalance: typeof day?.["closingBalance"] === "number" ? day["closingBalance"] : opening,
+        signals,
+        trades,
+      });
+      if (out === undefined || out === "true") console.log(text);
+      else {
+        fs.writeFileSync(`${out}.tmp`, text);
+        fs.renameSync(`${out}.tmp`, out);
+        if (follow) console.log(`${clock(Date.now())} │ ${out} rewritten (${String(signals.length)} plans, ${String(trades.length)} trades)`);
+      }
+    }
+    if (!follow || Date.now() > end) break;
+    await sleep(15_000);
+  }
+}
+
+/** The timeframes' kept books side by side (17.15). Reads only. */
+async function runCompare(): Promise<void> {
+  const from = args.has("date") ? dateArg("date") : args.has("from") ? dateArg("from") : undefined;
+  const to = args.has("date") ? dateArg("date") : args.has("to") ? dateArg("to") : undefined;
+  const books = [];
+  const seen: string[] = [];
+  for (const tf of TIMEFRAMES) {
+    const { trades, days } = await store.loadBook(db, from, to, tf);
+    const dates = days.map((d: { date?: unknown }) => String(d.date)).sort();
+    seen.push(...dates);
+    const last = days.at(-1)?.["closingBalance"];
+    const opening = await store.openingBalance(db, dates[0] ?? from ?? "9999-12-31", settings.capital, tf);
+    books.push({
+      timeframe: tf,
+      openingBalance: opening,
+      closingBalance: typeof last === "number" ? last : opening,
+      trades,
+    });
+  }
+  seen.sort();
+  const text = renderComparison({
+    from: from ?? seen[0] ?? "—",
+    to: to ?? seen.at(-1) ?? "—",
+    books,
+  });
+  const out = args.get("out");
+  if (out === undefined || out === "true") console.log(text);
+  else {
+    fs.writeFileSync(`${out}.tmp`, text);
+    fs.renameSync(`${out}.tmp`, out);
+  }
+}
+
 async function main(): Promise<void> {
   await client.connect();
   try {
     if (command === "day") await runDay();
+    else if (command === "compare") await runCompare();
     else if (command === "report") await runReport();
     else if (command === "check") await runCheck();
+    else if (command === "status") await runStatus();
     else await runLive();
   } finally {
     await client.close();

@@ -7,6 +7,7 @@ import {
   frozenClose,
   DEFAULT_BLIND_WALK_RULE,
   plansAt,
+  type BlindWalkMemo,
   type BlindWalkRequest,
   type BlindWalkRow,
 } from "./blind-walk.js";
@@ -65,6 +66,35 @@ function swingSession(date: string, phase: number, drift: number): Candle[] {
     );
   }
   return bars;
+}
+
+/**
+ * `swingSession` at another candle size: `minutes`-minute bars from 09:15,
+ * as many as fit the day (an hour's last is the 15:15 quarter).
+ */
+function swingAt(
+  minutes: number,
+  date: string,
+  phase: number,
+  drift: number,
+): Candle[] {
+  const interval = ({ 1: "1m", 3: "3m", 5: "5m", 60: "60m" } as const)[
+    minutes as 1 | 3 | 5 | 60
+  ];
+  return Array.from({ length: Math.ceil(375 / minutes) }, (_, i) => i).reduce<
+    Candle[]
+  >((bars, i) => {
+    const open = bars.at(-1)?.close ?? 20_000;
+    const close =
+      Math.round((20_000 + 40 * Math.sin(i / 6 + phase) + drift * i) * 100) /
+      100;
+    bars.push({
+      ...bar(date, 0, open, Math.max(open, close) + 6, Math.min(open, close) - 6, close),
+      interval,
+      ts: istDayStart(date) + (555 + minutes * i) * 60_000,
+    });
+    return bars;
+  }, []);
 }
 
 const EARLIER = [
@@ -394,6 +424,108 @@ describe("the blind walk through one session (17.10)", () => {
   });
 });
 
+describe("the blind walk on other timeframes (17.15)", () => {
+  const earlierAt = (minutes: number): Candle[] =>
+    [
+      swingAt(minutes, "2026-03-10", 0, 0.5),
+      swingAt(minutes, "2026-03-11", 2, -0.8),
+      swingAt(minutes, "2026-03-12", 4, 0.2),
+      swingAt(minutes, "2026-03-13", 1, -0.3),
+    ].flat();
+  const at = (minutes: number, interval: "1m" | "3m" | "60m") =>
+    request({
+      interval,
+      earlier: earlierAt(minutes),
+      day: swingAt(minutes, DATE, 1.3, 1.5),
+    });
+
+  it("walks an hourly session: six candles, 09:15 to 14:15, the last set at 15:15", async () => {
+    const walk = await blindWalk(at(60, "60m"));
+    expect(walk.rows.map((r) => [r.candle, r.time])).toEqual([
+      ["09:15", "10:15"],
+      ["10:15", "11:15"],
+      ["11:15", "12:15"],
+      ["12:15", "13:15"],
+      ["13:15", "14:15"],
+      ["14:15", "15:15"],
+    ]);
+    expect(walk.manifest).toMatchObject({
+      interval: "60m",
+      dayBars: 7,
+      complete: true,
+    });
+    expect(walk.manifest.pool.sessions).toBe(4);
+    for (const row of [walk.rows[0], walk.rows[5]]) {
+      if (row === undefined) throw new Error("missing row");
+      for (const side of [row.ce, row.pe]) {
+        const run = await runSetupOdds({
+          plan: {
+            symbol: SYMBOL,
+            side: side.side,
+            entry: side.entry,
+            stop: side.stop,
+            target: side.target,
+            date: DATE,
+            time: row.time,
+          },
+          candles: earlierAt(60),
+          resampling: RESAMPLING,
+          hours: DEFAULT_GLOBAL_SETTINGS.marketHours,
+          allocatedCapital: 1_000_000,
+          limits: DEFAULT_GLOBAL_SETTINGS.globalRiskLimits,
+        });
+        expect(run.manifest.plan.entryBar).toBe(row.bar);
+        expect(side.odds.fingerprint).toBe(run.fingerprint);
+      }
+    }
+  });
+
+  it("walks a 3-minute session: 124 candles, 09:15 to 15:24", async () => {
+    const walk = await blindWalk(at(3, "3m"));
+    expect(walk.rows).toHaveLength(124);
+    expect(walk.rows[123]).toMatchObject({
+      bar: 123,
+      candle: "15:24",
+      time: "15:27",
+    });
+    expect(walk.manifest).toMatchObject({ interval: "3m", dayBars: 125 });
+  });
+
+  it("refuses a day off its own grid, naming its minutes", async () => {
+    const day = swingAt(3, DATE, 1.3, 1.5);
+    await expect(
+      blindWalk({ ...at(3, "3m"), day: day.filter((_, i) => i !== 4) }),
+    ).rejects.toThrow(/not the regular 3-minute grid/);
+    await expect(
+      blindWalk({ ...at(3, "3m"), day: DAY }),
+    ).rejects.toThrow(/not the regular 3-minute grid/);
+  });
+
+  it("keeps a 5-minute walk's manifest, and so its fingerprint, as before", async () => {
+    const walk = await blindWalk(request());
+    expect(walk.manifest).not.toHaveProperty("interval");
+    expect((await blindWalk(request({ interval: "5m" }))).fingerprint).toBe(
+      walk.fingerprint,
+    );
+  });
+
+  it("reuses the plans and odds it is handed for a candle, and keeps the ones it works out", async () => {
+    const memo: BlindWalkMemo = new Map();
+    // A session still running walks its last closed candle too.
+    await blindWalk(request({ day: DAY.slice(0, 31), memo }));
+    expect(memo.size).toBe(31);
+    const full = await blindWalk(request({ day: DAY, memo }));
+    expect(memo.size).toBe(74);
+    expect(full.fingerprint).toBe((await blindWalk(request())).fingerprint);
+
+    // What it reads back is what it was handed, not worked out again.
+    for (const entry of memo.values())
+      if (entry.row.bar === 0) entry.row = { ...entry.row, close: -1 };
+    const reused = await blindWalk(request({ day: DAY, memo }));
+    expect(reused.rows[0]?.close).toBe(-1);
+  });
+});
+
 describe("the day's bars that had closed (17.10)", () => {
   /** When the bar `i` after the bell closes. */
   const closes = (i: number) => istDayStart(DATE) + (560 + 5 * i) * 60_000;
@@ -414,6 +546,16 @@ describe("the day's bars that had closed (17.10)", () => {
     const { closed, forming } = closedBars(DAY.slice(0, 4), closes(3) - 1);
     expect(closed).toEqual(DAY.slice(0, 3));
     expect(forming).toEqual(DAY.slice(3, 4));
+  });
+
+  it("keeps a 1-minute bar once its own minute is over (17.15)", () => {
+    const one = swingAt(1, DATE, 0, 0).slice(0, 3);
+    const end = (i: number) => istDayStart(DATE) + (556 + i) * 60_000;
+    expect(closedBars(one, end(2)).closed).toEqual(one);
+    expect(closedBars(one, end(2) - 1)).toEqual({
+      closed: one.slice(0, 2),
+      forming: one.slice(2),
+    });
   });
 
   it("leaves out a bar stored before it closed, and every bar after it", () => {

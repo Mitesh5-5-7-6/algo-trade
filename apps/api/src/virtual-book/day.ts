@@ -18,7 +18,6 @@ import {
 } from "./signal.js";
 import { computeCharges } from "@neelkanth/broker";
 
-const BAR_MS = 300_000;
 const EPSILON = 1e-9;
 const round2 = (n: number): number => Math.round(n * 100) / 100;
 
@@ -143,6 +142,8 @@ export function runBookDay(input: BookDayInput): BookDayResult {
 
   for (const row of rows) {
     const candleTs = dayStart + parseHHMM(row.candle) * 60_000;
+    // When the candle closed and its plans were set, whatever its size (17.15).
+    const closeTs = dayStart + parseHHMM(row.time) * 60_000;
     const today = day.filter((b) => b.ts <= candleTs);
     const after = day.filter((b) => b.ts > candleTs);
     for (const side of ["CE", "PE"] as const) {
@@ -199,7 +200,7 @@ export function runBookDay(input: BookDayInput): BookDayResult {
         const contract = input.chooseContract(
           row.close,
           side,
-          candleTs + BAR_MS,
+          closeTs,
         );
         if (contract === null) {
           signal.skip = "NO_CONTRACT";
@@ -218,7 +219,7 @@ export function runBookDay(input: BookDayInput): BookDayResult {
         }
         const premium = premiumPlan(
           contract,
-          { spot: row.close, premium: entryBar.close, at: candleTs + BAR_MS },
+          { spot: row.close, premium: entryBar.close, at: closeTs },
           { stop: index.stop, t1: index.t1, t2: index.t2, t3: index.t3 },
         );
         if (premium === null) {

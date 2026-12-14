@@ -176,6 +176,21 @@ describe("runBookDay", () => {
     });
   });
 
+  it("picks the contract at the candle's own close, whatever its size (17.15)", () => {
+    // An hourly candle: 09:40 to 10:40, its plans set at 10:40.
+    const hourly = { ...row(5), time: "10:40" };
+    const asked: number[] = [];
+    runBookDay(
+      input([hourly], {
+        chooseContract: (_spot, s, when) => {
+          asked.push(when);
+          return s === "PE" ? PE_CONTRACT : CE_CONTRACT;
+        },
+      }),
+    );
+    expect(asked).toEqual([istDayStart(DATE) + (10 * 60 + 40) * 60_000]);
+  });
+
   it("a side frees at the candle its trade exits in", () => {
     // The 09:40 trade is stopped inside the 10:55 bar; that candle's own signal is bought.
     const result = runBookDay(

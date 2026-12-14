@@ -28,6 +28,8 @@ export type TradeMode = z.infer<typeof TradeModeSchema>;
  */
 export const CandleIntervalSchema = z.enum([
   "1m",
+  // The virtual book's 3-minute candles (PLAN.md 17.15), built from 1m bars.
+  "3m",
   "5m",
   "15m",
   "30m",

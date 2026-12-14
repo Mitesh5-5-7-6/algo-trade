@@ -23,6 +23,7 @@ const SYM = "NSE:X-EQ";
 const DAY1_OPEN = 1_760_000_000_000;
 const INTERVAL_MINUTES: Record<CandleInterval, number> = {
   "1m": 1,
+  "3m": 3,
   "5m": 5,
   "15m": 15,
   "30m": 30,
