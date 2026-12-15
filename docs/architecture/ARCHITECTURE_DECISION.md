@@ -441,6 +441,8 @@ Live Market Data → Trading System → Normalised 5m Candle → R&D ingestion
 
 Tick-level research is added only on proven need.
 
+**One need is accepted: order flow** (operator decision 2026-12-15, PLAN.md 17.18). Depth and trades cannot be derived from candles, and FYERS documents no history of either, so a session not recorded is lost. The market-data recorder (§13.1) keeps them for one instrument, NIFTY's current-month future. Its raw messages go to files, never through Redis or the trading process; research reads what is derived from them per candle. Every other instrument still reaches R&D as normalised candles.
+
 ### 10.3b News is a second ingestion stream — `PROPOSED`
 
 Market data and news are **two streams into one research engine**, not one stream with a text field.
@@ -530,15 +532,23 @@ Order placement
     R&D               ──✗──▶ FYERS
 
 Market data (read-only)
-    Trading deployment ──▶ FYERS          permitted
-    R&D                ──✗──▶ FYERS       reads candles from Mongo instead
+    Trading deployment   ──▶ FYERS        permitted
+    Market-data recorder ──▶ FYERS        permitted: one process, subscribes only
+    R&D                  ──✗──▶ FYERS     reads candles and recordings instead
 ```
 
 Only the Live deployment holds FYERS **order** credentials, and only `FyersBroker` may place an order. That is the hard security boundary, and it is not a convention.
 
 Read-only market data is a different thing and is deliberately allowed inside the trading deployment. [apps/api/src/composition-root.ts](../../apps/api/src/composition-root.ts) builds exactly this in paper mode — live FYERS market data spliced onto paper execution — which is correct and intended. It is also how historical ingestion reaches FYERS.
 
-R&D remains fully walled off from FYERS in both directions. It consumes normalised candles from storage (§10.3), never the broker.
+**The market-data recorder is the one process outside the trading deployment that may subscribe to FYERS** (operator decision 2026-12-15, PLAN.md 17.18). It runs on the operator's PC, apart from trading, so that a fault in it cannot reach a position. It is bound by four conditions:
+
+- It contains no order path and never constructs `FyersBroker`.
+- It writes recordings and research data only, never a trading database.
+- It yields to trading: if its connection disturbs the trading process's feed, the recorder stops.
+- §23 rule 7 stands. Today's token is the paper deployment's. Before a Live deployment exists, the recorder moves to a FYERS app of its own that cannot place orders, or it stops.
+
+The rest of R&D remains fully walled off from FYERS in both directions. It consumes normalised candles and recordings from storage (§10.3), never the broker.
 
 ### 13.2 Live safety gates
 
