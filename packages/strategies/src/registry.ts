@@ -3,6 +3,7 @@ import {
   type CandleInterval,
   type DerivativeTarget,
   type MarketContext,
+  type SetupOddsPlan,
   type StrategyVerdict,
 } from "@neelkanth/core";
 import type { IndicatorSpec } from "@neelkanth/indicators";
@@ -19,6 +20,12 @@ export interface RunnableStrategy {
   readonly interval: CandleInterval;
   requiredIndicators(): readonly IndicatorSpec[];
   requiresOptionChain(): boolean;
+  /** Whether the runner must ask the Time Machine before `analyze` (14.48). */
+  requiresSetupOdds(): boolean;
+  /** The candle's plans to ask the odds of; empty for a strategy that asks none. */
+  oddsPlans(context: MarketContext): readonly SetupOddsPlan[];
+  /** Bars of context needed beyond the runner's window, or null for its window. */
+  contextBars(): number | null;
   warmupBars(): number;
   /** The derivative contract shape to trade, or null for "trade what I analyse". */
   derivative(): DerivativeTarget | null;
@@ -67,6 +74,9 @@ function instantiate<P, S>(
     interval,
     requiredIndicators: () => def.requiredIndicators(params),
     requiresOptionChain: () => def.requiresOptionChain?.(params) ?? false,
+    requiresSetupOdds: () => def.requiresSetupOdds?.(params) ?? false,
+    oddsPlans: (context) => def.oddsPlans?.(context, state) ?? [],
+    contextBars: () => def.contextBars?.(params) ?? null,
     warmupBars: () => def.warmupBars(params),
     derivative: () => def.derivative?.(params) ?? null,
     analyze: (context) => def.analyze(context, state),

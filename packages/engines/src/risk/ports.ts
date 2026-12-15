@@ -3,6 +3,8 @@ import type {
   MarketView,
   Position,
   RecentLosses,
+  RiskBook,
+  RiskBookState,
   RiskLimits,
   RiskLog,
   RiskRules,
@@ -84,6 +86,18 @@ export interface RiskPorts {
   readGlobalLimits(): Promise<RiskLimits>;
   /** This strategy's override, if any — merged stricter-only (plan/14 §4). */
   readStrategyOverride(strategyId: string): Promise<RiskRules | null>;
+  /**
+   * The named risk book this strategy is held to (PLAN.md 14.48 D2), or null
+   * for the global envelope. Throws for a book that does not exist, which
+   * blocks, fail-closed. Absent: no strategy is in a book.
+   */
+  readRiskBook?(strategyId: string): RiskBook | null;
+  /**
+   * The book's state now: its open positions, its money, today's losing
+   * trades. Required once any strategy is in a book; absent or failing, the
+   * entry is blocked (plan/14 §9).
+   */
+  readRiskBookState?(book: RiskBook, strategyId: string): Promise<RiskBookState>;
   /** Append the decision to `risk_logs` — sole owner (plan/02 §8, plan/14 §7). */
   persistRiskLog(log: RiskLog): Promise<void>;
   publish: PublishFn;

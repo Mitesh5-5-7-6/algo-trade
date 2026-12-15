@@ -9,6 +9,8 @@ import type {
   RiskRules,
   SessionContext,
   SessionPhase,
+  SetupOdds,
+  SetupOddsQuestion,
   Signal,
   OptionChainSnapshot,
 } from "@neelkanth/core";
@@ -80,6 +82,7 @@ import {
   optionTypeForSide,
   pivotLevels,
   recentLosses,
+  riskBookNamed,
   startOfDayIST,
   startOfWeekIST,
   type CheckpointOddsTable,
@@ -92,6 +95,12 @@ import { reconcilePaperBook } from "./paper-reconciliation.js";
 import { instrumentLookup } from "./synthetic-index.js";
 import { FEED_SILENCE_MS, feedSilentSeconds } from "./feed-health.js";
 import { catchUpSession } from "./session-catch-up.js";
+import {
+  bookMembers,
+  booksRealized,
+  bookStateOf,
+  outsideBooks,
+} from "./risk-books.js";
 import { optionUnderlyingOf } from "../signals/trade-card.js";
 import { oddsForCard, type AskOdds } from "../signals/card-odds.js";
 import { cardWithGreeks } from "../signals/card-greeks.js";
@@ -116,6 +125,14 @@ const IST_OFFSET_MS = (5 * 60 + 30) * 60_000;
  * from a cold start late in the day.
  */
 const CANDLE_WINDOW = 90;
+
+/**
+ * Bars stored per (symbol, interval): the window above, or more for a strategy
+ * that asks for more (PLAN.md 14.48: the virtual book reads the whole previous
+ * session and today from the bell, 160). Every reader slices its own count, so
+ * a strategy that asks for the window still sees the same 90 bars.
+ */
+const CANDLE_STORE = 160;
 
 /**
  * TTL on the `hot:*` inspection keys. Comfortably longer than their refresh
@@ -240,6 +257,12 @@ export async function startEngineRuntime(deps: {
    */
   askOdds?: AskOdds;
   /**
+   * The research service's Time Machine for a strategy that decides on its
+   * odds (PLAN.md 14.48, the virtual book). Absent, such a strategy records
+   * every candle as undecided, saying the service is not configured.
+   */
+  readSetupOdds?: (question: SetupOddsQuestion) => Promise<SetupOdds>;
+  /**
    * The research service's three-part target odds table (PLAN.md 14.17).
    * Absent, the checkpoints are off and exits are stop and target alone.
    */
@@ -322,6 +345,13 @@ export async function startEngineRuntime(deps: {
       type?: string;
     }
   >();
+  /**
+   * Every strategy held to a risk book, enabled or not (PLAN.md 14.48 D2):
+   * filled at boot from every stored config that names one, and on each
+   * enable; never emptied while the process runs, so a book's trades stay
+   * the book's after its strategy is switched off.
+   */
+  const riskBookMembers = bookMembers(await strategiesRepo.findInRiskBooks());
   const settings = await settingsRepo.getGlobal();
   const state = {
     tradingEnabled: settings.tradingEnabled,
@@ -776,29 +806,48 @@ export async function startEngineRuntime(deps: {
         });
 
   // --- Risk Engine ---
+  // A risk book's trades and positions are the book's alone (PLAN.md 14.48
+  // D2): the global guards, the open count and the account's capital are
+  // read without them, so the 16 are guarded exactly as before the book.
+  // With no strategy in a book, every read below is the one it always was.
+  const booksRealizedToday = async (now: number): Promise<number> =>
+    riskBookMembers.size === 0
+      ? 0
+      : booksRealized(
+          closedTradeResults(
+            await trades.findClosedSince(startOfDayIST(now)),
+          ),
+          riskBookMembers,
+          startOfDayIST(now),
+        );
   const riskPorts: RiskPorts = {
     readSession: () => Promise.resolve<SessionPhase>(state.session.phase),
     // Through the ledger, which THROWS when the day's loss is unknown — the
     // Risk Engine turns that into a fail-closed block (plan/14 §9). Returning
     // zero instead would be indistinguishable from a genuinely flat day, and
     // the gate would wave through the trades it exists to stop.
-    readDailyRealizedLoss: () =>
-      Promise.resolve(
-        dailyLoss.lossFrom(
-          positionEngine.realizedPnl(),
-          istDateKey(Date.now()),
-        ),
-      ),
+    readDailyRealizedLoss: async () => {
+      const now = Date.now();
+      return dailyLoss.lossFrom(
+        positionEngine.realizedPnl() - (await booksRealizedToday(now)),
+        istDateKey(now),
+      );
+    },
     // Skill 4's guards (PLAN.md 14.42): today's losing streak and the
     // week's loss, from the trades closed since Monday — the record the
     // replay harness keeps too. A failed read rejects, and the engine blocks.
     readRecentLosses: async () => {
       const now = Date.now();
       const closed = await trades.findClosedSince(startOfWeekIST(now));
-      return recentLosses(closedTradeResults(closed), now);
+      return recentLosses(
+        outsideBooks(closedTradeResults(closed), riskBookMembers),
+        now,
+      );
     },
     readOpenPositionCount: () =>
-      Promise.resolve(positionEngine.getOpenPositions().length),
+      Promise.resolve(
+        outsideBooks(positionEngine.getOpenPositions(), riskBookMembers).length,
+      ),
     readPosition: (strategyId, symbol) =>
       Promise.resolve(positionEngine.getPosition(strategyId, symbol)),
     // "in flight OR open" — the port contract (plan/14 §4.2). Only the OPEN
@@ -821,24 +870,46 @@ export async function startEngineRuntime(deps: {
       }
       return await orders.hasInflightOrder(strategyId, symbol, side);
     },
-    readPortfolio: (strategyId) => {
+    readPortfolio: async (strategyId) => {
       const p = portfolioForStrategy({
         strategyId,
         allocation:
           strategyId === undefined
             ? undefined
             : enabledConfigs.get(strategyId)?.allocatedCapital,
-        openPositions: positionEngine.getOpenPositions(),
+        openPositions: outsideBooks(
+          positionEngine.getOpenPositions(),
+          riskBookMembers,
+        ),
         priceOf: (s) => lastPrices.get(s) ?? null,
         accountCapital: state.allocatedCapital,
-        accountRealizedToday: positionEngine.realizedPnl(),
+        accountRealizedToday:
+          positionEngine.realizedPnl() -
+          (await booksRealizedToday(Date.now())),
         strategyRealizedToday: (id) =>
           positionEngine.realizedPnlForStrategy(id),
       });
-      return Promise.resolve({
+      return {
         allocatedCapital: p.allocatedCapital,
         investedValue: p.investedValue,
         availableCapital: p.availableCapital,
+      };
+    },
+    // The book a strategy is held to, and the book's state (PLAN.md 14.48).
+    readRiskBook: (strategyId) => {
+      const name = riskBookMembers.get(strategyId);
+      return name === undefined ? null : riskBookNamed(name);
+    },
+    readRiskBookState: async (book, strategyId) => {
+      const now = Date.now();
+      return bookStateOf({
+        book: book.name,
+        strategyId,
+        members: riskBookMembers,
+        openPositions: positionEngine.getOpenPositions(),
+        closedToday: closedTradeResults(
+          await trades.findClosedSince(startOfDayIST(now)),
+        ),
       });
     },
     entriesClosed: () => {
@@ -884,6 +955,11 @@ export async function startEngineRuntime(deps: {
     readPosition: (strategyId, symbol) =>
       Promise.resolve(positionEngine.getPosition(strategyId, symbol)),
     readSentiment: () => Promise.resolve(0),
+    // The virtual book's odds (PLAN.md 14.48), asked after every other
+    // strategy on the bar has decided and bounded by the runner at 30 s.
+    ...(deps.readSetupOdds === undefined
+      ? {}
+      : { readSetupOdds: deps.readSetupOdds }),
     // Strategy state across process lifetimes (§0.5.6). Without these a
     // restart at 11:00 came back not knowing where the morning's opening
     // range was, and held for a level it could no longer see.
@@ -1247,7 +1323,7 @@ export async function startEngineRuntime(deps: {
     const key = `${candle.symbol}|${candle.interval}`;
     const window = candleWindows.get(key) ?? [];
     window.push(candle);
-    if (window.length > CANDLE_WINDOW) window.shift();
+    if (window.length > CANDLE_STORE) window.shift();
     candleWindows.set(key, window);
   };
   await bus.subscribe("MARKET_TICK", async (event) => {
@@ -1519,6 +1595,8 @@ export async function startEngineRuntime(deps: {
   await drainFills();
   await reconcilePaper(Date.now(), "BOOT");
   for (const config of await strategiesRepo.findEnabled()) {
+    if (config.riskBook !== undefined)
+      riskBookMembers.set(config.strategyId, config.riskBook);
     enabledConfigs.set(config.strategyId, {
       symbols: config.symbols,
       type: config.type,
@@ -1571,7 +1649,7 @@ export async function startEngineRuntime(deps: {
       ]),
     ]) {
       for (const interval of MARKET_INTERVALS) {
-        const seed = await candles.loadRecent(symbol, interval, CANDLE_WINDOW);
+        const seed = await candles.loadRecent(symbol, interval, CANDLE_STORE);
         if (seed.length > 0) candleWindows.set(`${symbol}|${interval}`, seed);
       }
     }
@@ -1623,7 +1701,7 @@ export async function startEngineRuntime(deps: {
         if (item.stored === 0) continue;
         candleWindows.set(
           `${item.symbol}|${item.interval}`,
-          await candles.loadRecent(item.symbol, item.interval, CANDLE_WINDOW),
+          await candles.loadRecent(item.symbol, item.interval, CANDLE_STORE),
         );
       }
       log.info(
@@ -1705,6 +1783,8 @@ export async function startEngineRuntime(deps: {
       );
     },
     async enableStrategy(config) {
+      if (config.riskBook !== undefined)
+        riskBookMembers.set(config.strategyId, config.riskBook);
       enabledConfigs.set(config.strategyId, {
         symbols: config.symbols,
         type: config.type,

@@ -5,6 +5,7 @@ import {
   RiskLimitsSchema,
   RiskRulesSchema,
   ExitRulesSchema,
+  RISK_BOOKS,
   StrategyConfigSchema,
   type RiskLimits,
   type ExitRules,
@@ -56,6 +57,11 @@ import { NotFoundError, ValidationError } from "../errors.js";
 import type { RuntimeControls, StepUpVerifier } from "./controls.js";
 import { buildActivityFeed } from "./activity.js";
 import { EXPECTANCY_WINDOW_DAYS, riskGuardsReport } from "./risk-guards.js";
+import {
+  bookMembers,
+  booksRealized,
+  outsideBooks,
+} from "../engines/risk-books.js";
 
 /** Single-operator system (plan/21 §6); replaced by the session user with auth. */
 const OPERATOR_ID = "operator";
@@ -146,6 +152,18 @@ const CreateStrategyBody = z.object({
   symbols: z.array(NormalizedSymbol).min(1),
   riskRules: RiskRulesSchema.optional(),
   exitRules: ExitRulesSchema.optional(),
+  /**
+   * The risk book the strategy is held to instead of the global envelope
+   * (PLAN.md 14.48, D2). Set at creation only: UpdateStrategyBody has no
+   * riskBook, because moving a strategy between envelopes mid-day would move
+   * its day's trades from one loss count to the other.
+   */
+  riskBook: z
+    .string()
+    .refine((name) => Object.hasOwn(RISK_BOOKS, name), {
+      message: `not a risk book: one of ${Object.keys(RISK_BOOKS).join(", ")}`,
+    })
+    .optional(),
   enabled: z.boolean().default(false),
   stepUpPassword: z.string().optional(),
 });
@@ -160,21 +178,32 @@ const UpdateStrategyBody = z.object({
 });
 
 /**
- * Whether an exit-rules change opts a strategy OUT of the square-off (D6).
+ * Whether an exit-rules change loosens how a strategy gets out.
  *
- * That loosens risk — a position may then carry overnight gap risk — so it
- * takes step-up, like loosening a limit in PATCH /settings. Rules that only add
- * ways out (a time exit, a trailing stop) do not, and neither does re-sending
- * an opt-out the strategy already has.
+ * Opting OUT of the square-off (D6) — a position may then carry overnight gap
+ * risk — squaring off later than the strategy does now (`squareOffAt`,
+ * PLAN.md 14.48), or declining the checkpoints that may take a position out
+ * early: each leaves a position in the market longer, so each takes step-up,
+ * like loosening a limit in PATCH /settings. Rules that only add ways out (a
+ * time exit, a trailing stop, an earlier square-off) do not, and neither does
+ * re-sending what the strategy already has.
  */
-function optsOutOfSquareOff(
+export function loosensExits(
   next: ExitRules | undefined,
   current: ExitRules | undefined,
+  accountSquareOff: string,
 ): boolean {
-  return (
-    next?.squareOffAtSessionEnd === false &&
+  if (next === undefined) return false;
+  if (
+    next.squareOffAtSessionEnd === false &&
     current?.squareOffAtSessionEnd !== false
-  );
+  )
+    return true;
+  if (next.checkpoints === false && current?.checkpoints !== false)
+    return true;
+  // HH:MM compares as text.
+  const squaresOffNow = current?.squareOffAt ?? accountSquareOff;
+  return next.squareOffAt !== undefined && next.squareOffAt > squaresOffNow;
 }
 
 const UpdateSettingsBody = z.object({
@@ -386,7 +415,14 @@ export function registerControlPlane(
 
   app.post("/strategies", async (request, reply) => {
     const body = parse(CreateStrategyBody, request.body);
-    if (optsOutOfSquareOff(body.exitRules, undefined)) {
+    if (
+      body.exitRules !== undefined &&
+      loosensExits(
+        body.exitRules,
+        undefined,
+        (await settings.getGlobal()).marketHours.squareOff,
+      )
+    ) {
       await verifyStepUp(request.authUser?.userId, body.stepUpPassword);
     }
     if (!registry.has(body.type)) {
@@ -404,6 +440,7 @@ export function registerControlPlane(
       symbols: body.symbols,
       ...(body.riskRules === undefined ? {} : { riskRules: body.riskRules }),
       ...(body.exitRules === undefined ? {} : { exitRules: body.exitRules }),
+      ...(body.riskBook === undefined ? {} : { riskBook: body.riskBook }),
       enabled: body.enabled,
       status: "active",
       createdAt: now,
@@ -426,7 +463,13 @@ export function registerControlPlane(
     const body = parse(UpdateStrategyBody, request.body);
     if (body.exitRules !== undefined) {
       const current = await strategies.findById(id);
-      if (optsOutOfSquareOff(body.exitRules, current?.exitRules)) {
+      if (
+        loosensExits(
+          body.exitRules,
+          current?.exitRules,
+          (await settings.getGlobal()).marketHours.squareOff,
+        )
+      ) {
         await verifyStepUp(request.authUser?.userId, body.stepUpPassword);
       }
     }
@@ -670,11 +713,21 @@ export function registerControlPlane(
     const rows = await trades.findClosedSince(
       now - EXPECTANCY_WINDOW_DAYS * 86_400_000,
     );
+    const closed = closedTradeResults(rows);
+    // As the Risk Engine reads them: without a risk book's trades (14.48).
+    const members = bookMembers(await strategies.findInRiskBooks());
     return riskGuardsReport({
       limits: current.globalRiskLimits,
       capital: current.capitalAllocation,
-      todayLoss: Math.max(0, -runtime.realizedPnl()),
-      closed: closedTradeResults(rows),
+      todayLoss: Math.max(
+        0,
+        -(
+          runtime.realizedPnl() -
+          booksRealized(closed, members, startOfDayIST(now))
+        ),
+      ),
+      closed,
+      guarded: outsideBooks(closed, members),
       now,
     });
   });

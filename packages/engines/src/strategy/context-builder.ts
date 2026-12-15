@@ -4,6 +4,7 @@ import type {
   Position,
   SessionContext,
   OptionChainSnapshot,
+  SetupOddsAnswer,
 } from "@neelkanth/core";
 
 export interface ContextInput {
@@ -16,6 +17,7 @@ export interface ContextInput {
   position: Position | null;
   sentiment: number;
   optionChain?: OptionChainSnapshot;
+  setupOdds?: Readonly<Record<string, SetupOddsAnswer>>;
 }
 
 /**
@@ -40,5 +42,8 @@ export function buildContext(input: ContextInput): MarketContext {
     ...(input.optionChain === undefined
       ? {}
       : { optionChain: input.optionChain }),
+    ...(input.setupOdds === undefined
+      ? {}
+      : { setupOdds: { ...input.setupOdds } }),
   };
 }

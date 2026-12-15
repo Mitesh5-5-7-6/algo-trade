@@ -1,27 +1,22 @@
 import { createHash } from "node:crypto";
 import { canonicalJson } from "@neelkanth/core";
+import {
+  DEFAULT_SIGNAL_RULE,
+  type BookSide,
+  type SignalRule,
+} from "@neelkanth/strategies";
 
 /** CE is the long plan on the index, bought as a call; PE the short one, as a put. */
-export type Side = "CE" | "PE";
+export type Side = BookSide;
 
 /**
  * The virtual book's rule and money, every value a setting (PLAN.md 17.11,
- * design §2: "the rule is a setting that can be changed").
+ * design §2: "the rule is a setting that can be changed"). The rule's own
+ * settings are the strategies' `SignalRule`, shared with the paper strategy.
  */
-export interface BookSettings {
+export interface BookSettings extends SignalRule {
   /** The sides the money book buys; the others are recorded only. */
   tradeSides: readonly Side[];
-  /** A plan's candle must start before this, "HH:MM" IST. */
-  lastCandle: string;
-  /** The stop no further from the entry than this many ATR(14). */
-  maxStopAtr: number;
-  /** The Time Machine's target-first share of all replays, at least. */
-  minTargetOdds: number;
-  /** Not on the wrong side of the day's CPR (PE: above it; CE: below it). */
-  cprFilter: boolean;
-  /** No level nearer than `minRoomR` toward the target. */
-  roomFilter: boolean;
-  minRoomR: number;
   /** The book's own money, rupees. */
   capital: number;
   /** The most a trade may lose at its stop, charges included, rupees. */
@@ -48,13 +43,8 @@ export interface BookSettings {
  * the worst dip from 15.7 R to 9 R and kept the total).
  */
 export const DEFAULT_BOOK_SETTINGS: BookSettings = {
+  ...DEFAULT_SIGNAL_RULE,
   tradeSides: ["PE"],
-  lastCandle: "14:30",
-  maxStopAtr: 1.5,
-  minTargetOdds: 0.3,
-  cprFilter: true,
-  roomFilter: true,
-  minRoomR: 1,
   capital: 40_000,
   riskPerTrade: 1_000,
   maxLossesPerDay: 2,
@@ -62,6 +52,17 @@ export const DEFAULT_BOOK_SETTINGS: BookSettings = {
   minDaysToExpiry: 1,
   exitCandle: "15:15",
 };
+
+/**
+ * How the book asks the Time Machine (17.10, 14.48): 10,000 replays, seed 0,
+ * a window of one bar either side, over every stored session. The PC run's
+ * blind walk and the paper strategy's requests to the research service both
+ * use this, so the two ask the same question of the same bars.
+ */
+export const BOOK_ODDS_REQUEST = {
+  resampling: { replays: 10_000, seed: 0, window: 1 },
+  allocatedCapital: 1_000_000,
+} as const;
 
 /** sha256 of the settings, so a day's record names the rule that made it. */
 export function settingsFingerprint(settings: BookSettings): string {

@@ -17,7 +17,8 @@ describe("strategy eligibility (6.2, D1)", () => {
 
   it("accounts for every registered strategy", () => {
     expect(rows.map((r) => r.type)).toEqual(createStrategyRegistry().types());
-    expect(rows).toHaveLength(14); // the plain-equity library joined at 16
+    // The plain-equity library joined at 16; VIRTUAL_BOOK at 14.48.
+    expect(rows).toHaveLength(15);
   });
 
   it("evaluates the ones that trade the analysed instrument at 5m", () => {
@@ -44,6 +45,8 @@ describe("strategy eligibility (6.2, D1)", () => {
       INDEX_OPTION_PCR_OI: "OPTION_CHAIN",
       OPTION_MOMENTUM_SCALPER: "OPTION_CHAIN",
       OPEN_DRIVE: "DERIVATIVE",
+      // Buys a NIFTY option on the Time Machine's odds (PLAN.md 14.48).
+      VIRTUAL_BOOK: "DERIVATIVE",
       // Defaults to 15m (its own first reference candle, plan/16 §1) — a
       // mismatch against this suite's 5m check, not a defect.
       OHL: "INTERVAL",

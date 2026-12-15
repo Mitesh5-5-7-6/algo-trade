@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { istDayStart, type Candle } from "@neelkanth/core";
-import { DEFAULT_BOOK_SETTINGS, settingsFingerprint } from "./settings.js";
-import { chartReading, checkSignal, priorSession } from "./signal.js";
+import {
+  chartReading,
+  checkSignal,
+  DEFAULT_SIGNAL_RULE,
+  priorSession,
+} from "./virtual-book-rule.js";
 
 const SYMBOL = "NSE:NIFTY50-INDEX";
 
@@ -122,7 +126,7 @@ describe("checkSignal (the rule's three conditions and the filters)", () => {
   };
 
   it("passes all three and both filters", () => {
-    expect(checkSignal(base, DEFAULT_BOOK_SETTINGS)).toEqual({
+    expect(checkSignal(base, DEFAULT_SIGNAL_RULE)).toEqual({
       early: true,
       tightStop: true,
       oddsOk: true,
@@ -134,7 +138,7 @@ describe("checkSignal (the rule's three conditions and the filters)", () => {
   });
 
   it("a candle starting at 14:30 is too late", () => {
-    const check = checkSignal({ ...base, candle: "14:30" }, DEFAULT_BOOK_SETTINGS);
+    const check = checkSignal({ ...base, candle: "14:30" }, DEFAULT_SIGNAL_RULE);
     expect(check.early).toBe(false);
     expect(check.three).toBe(false);
     expect(check.all).toBe(false);
@@ -144,7 +148,7 @@ describe("checkSignal (the rule's three conditions and the filters)", () => {
     expect(
       checkSignal(
         { ...base, plan: { ...base.plan, stop: 25_881 } },
-        DEFAULT_BOOK_SETTINGS,
+        DEFAULT_SIGNAL_RULE,
       ).tightStop,
     ).toBe(false);
   });
@@ -153,7 +157,7 @@ describe("checkSignal (the rule's three conditions and the filters)", () => {
     expect(
       checkSignal(
         { ...base, odds: { targetFirst: 2999, replays: 10_000 } },
-        DEFAULT_BOOK_SETTINGS,
+        DEFAULT_SIGNAL_RULE,
       ).oddsOk,
     ).toBe(false);
   });
@@ -163,10 +167,10 @@ describe("checkSignal (the rule's three conditions and the filters)", () => {
       ...base,
       reading: { cpr: "WRONG_SIDE", roomR: 0.99, roomRWithoutDayExtreme: 2 } as const,
     };
-    const on = checkSignal(wrong, DEFAULT_BOOK_SETTINGS);
+    const on = checkSignal(wrong, DEFAULT_SIGNAL_RULE);
     expect(on).toMatchObject({ three: true, cprOk: false, roomOk: false, all: false });
     const off = checkSignal(wrong, {
-      ...DEFAULT_BOOK_SETTINGS,
+      ...DEFAULT_SIGNAL_RULE,
       cprFilter: false,
       roomFilter: false,
     });
@@ -188,14 +192,5 @@ describe("priorSession", () => {
       close: 101,
     });
     expect(priorSession(earlier, "2026-12-03")).toBeNull();
-  });
-});
-
-describe("settingsFingerprint", () => {
-  it("changes with any setting", () => {
-    expect(settingsFingerprint(DEFAULT_BOOK_SETTINGS)).toMatch(/^[0-9a-f]{64}$/);
-    expect(
-      settingsFingerprint({ ...DEFAULT_BOOK_SETTINGS, roomFilter: false }),
-    ).not.toBe(settingsFingerprint(DEFAULT_BOOK_SETTINGS));
   });
 });

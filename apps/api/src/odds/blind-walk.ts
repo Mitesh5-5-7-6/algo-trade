@@ -10,8 +10,12 @@ import {
   type CandleInterval,
   type RiskLimits,
 } from "@neelkanth/core";
-import { atr } from "@neelkanth/indicators";
-import { recentHigh, recentLow } from "@neelkanth/strategies";
+import {
+  DEFAULT_PLAN_RULE,
+  planLevelsAt,
+  type PlanLevels,
+  type PlanRule,
+} from "@neelkanth/strategies";
 import type { MarketHours } from "../replay/sessions.js";
 import { OddsRefusal } from "./refusal.js";
 import {
@@ -27,102 +31,28 @@ export const BLIND_WALK_VERSION = "1";
 /**
  * How a candle's two plans are set, from the bars known when it closed
  * (operator request 2026-12-07: "you generate an entry, stop and target").
+ * The rule and its default live with the strategies (PLAN.md 14.48), so the
+ * walk and the paper strategy set plans by one implementation.
  */
-export interface BlindWalkRule {
-  /** The day's own candles whose low (CE) or high (PE) the stop goes beyond. */
-  swingBars: number;
-  /** The ATR's period, Wilder's, on 5-minute bars. */
-  atrPeriod: number;
-  /** The stop is never nearer the entry than this many ATRs. */
-  minStopAtr: number;
-  /** The target, in multiples of the stop's distance. */
-  targetR: number;
-}
+export type BlindWalkRule = PlanRule;
+
+export const DEFAULT_BLIND_WALK_RULE: BlindWalkRule = DEFAULT_PLAN_RULE;
+
+export type { PlanLevels };
 
 /**
- * The stop beyond the last three candles' swing, as the project's own rules
- * place theirs beyond a swing (`recentLow` / `recentHigh`), but at least one
- * ATR(14) away; the target at 2R, EMA_CROSSOVER's default.
- */
-export const DEFAULT_BLIND_WALK_RULE: BlindWalkRule = {
-  swingBars: 3,
-  atrPeriod: 14,
-  minStopAtr: 1,
-  targetR: 2,
-};
-
-/**
- * Bars before the day the ATR is folded over, in periods: 70 at 14, about a
- * session. Enough that it is ready at the first candle, and fixed, so the
- * walk does not depend on how much history happened to be loaded.
- */
-const WARMUP_PERIODS = 5;
-
-/** One plan's levels, in the underlying's points. */
-export interface PlanLevels {
-  entry: number;
-  stop: number;
-  target: number;
-}
-
-const round2 = (n: number): number => Math.round(n * 100) / 100;
-
-/**
- * A candle's CE plan (long the index) and PE plan (short it), from what was
- * known when it closed: `earlier`, bars before the day, oldest first, and
- * `today`, the day's bars up to and including that candle. Nothing else.
- *
- * The entry is the candle's close. The stop goes beyond the lowest low (CE)
- * or highest high (PE) of the day's last `swingBars` candles — the day's
- * own, not the session before's — but never nearer than `minStopAtr` ATRs.
- * The target is `targetR` times the stop's distance. Levels are to the paisa,
- * so the printed numbers are the plan's own.
+ * A candle's CE and PE plans, from `earlier` (bars before the day) and
+ * `today` (the day's bars up to and including that candle) — `planLevelsAt`,
+ * with a candle no plan can be set on refused as the Time Machine refuses.
  */
 export function plansAt(
   earlier: readonly Candle[],
   today: readonly Candle[],
   rule: BlindWalkRule,
 ): { atr: number; ce: PlanLevels; pe: PlanLevels } {
-  const candle = today.at(-1);
-  if (candle === undefined)
-    throw new OddsRefusal("no candle of the day has closed: nothing to plan");
-
-  const indicator = atr(rule.atrPeriod);
-  let state = indicator.init();
-  for (const bar of earlier.slice(-rule.atrPeriod * WARMUP_PERIODS))
-    state = indicator.fold(state, bar);
-  for (const bar of today) state = indicator.fold(state, bar);
-  const range = indicator.read(state)?.[indicator.key];
-  if (range === undefined)
-    throw new OddsRefusal(
-      `fewer than ${String(rule.atrPeriod)} bars by ${clock(candle.ts)}: no ATR to size a stop by`,
-    );
-
-  const entry = candle.close;
-  const floor = rule.minStopAtr * range;
-  const ceStop = round2(
-    Math.min(recentLow(today, rule.swingBars) ?? entry, entry - floor),
-  );
-  const peStop = round2(
-    Math.max(recentHigh(today, rule.swingBars) ?? entry, entry + floor),
-  );
-  if (!(ceStop < entry) || !(peStop > entry))
-    throw new OddsRefusal(
-      `the bars to ${clock(candle.ts)} did not move: no room for a stop`,
-    );
-  return {
-    atr: range,
-    ce: {
-      entry,
-      stop: ceStop,
-      target: round2(entry + rule.targetR * (entry - ceStop)),
-    },
-    pe: {
-      entry,
-      stop: peStop,
-      target: round2(entry - rule.targetR * (peStop - entry)),
-    },
-  };
+  const plans = planLevelsAt(earlier, today, rule);
+  if (!plans.ok) throw new OddsRefusal(plans.reason);
+  return { atr: plans.atr, ce: plans.ce, pe: plans.pe };
 }
 
 export interface BlindWalkRequest {

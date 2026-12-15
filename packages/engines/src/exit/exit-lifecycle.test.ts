@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { ExitRules, Position, Signal } from "@neelkanth/core";
+import {
+  istDayStart,
+  parseHHMM,
+  type ExitRules,
+  type Position,
+  type Signal,
+} from "@neelkanth/core";
 import type { EventPayload } from "@neelkanth/contracts";
 import { ExitEngine, type ExitHandoffOutcome } from "./exit-engine.js";
 
@@ -48,6 +54,8 @@ function harness(options: {
   positions?: Position[];
   inFlight?: boolean;
   rules?: ExitRules | null;
+  /** Per strategy, where strategies differ; `rules` otherwise. */
+  rulesFor?: (strategyId: string) => ExitRules | null;
   /** What each successive handoff reports; past the end, nothing. */
   outcomes?: (ExitHandoffOutcome | undefined)[];
 }) {
@@ -71,7 +79,8 @@ function harness(options: {
         lookups += 1;
         return Promise.resolve(options.inFlight ?? false);
       },
-      readExitRules: () => options.rules ?? null,
+      readExitRules: (strategyId) =>
+        options.rulesFor?.(strategyId) ?? options.rules ?? null,
       updateStopLoss: (positionId, stopLoss) => {
         stops.push({ positionId, stopLoss });
         live = live.map((p) =>
@@ -338,6 +347,69 @@ describe("square-off is opt-out, per strategy (§3.6, D6)", () => {
     await h.engine.onCandleClosed(bar({ low: 98 }));
 
     expect(h.handedOff[0]?.exitReason).toBe("STOP_LOSS");
+  });
+});
+
+/**
+ * A strategy's own square-off minute (PLAN.md 14.48.5): the virtual book is
+ * out at 15:20, the close of the 15:15 candle, as the PC run it is compared
+ * with — while the account squares off at 15:12 and every other strategy
+ * with it.
+ */
+describe("a strategy's own square-off minute (14.48)", () => {
+  const DAY = istDayStart("2026-12-15");
+  const at = (hhmm: string) => DAY + parseHHMM(hhmm) * 60_000;
+  const ACCOUNT = at("15:12");
+  const book = position({ positionId: "pos_book", strategyId: "str_book" });
+  const other = position({ positionId: "pos_other", strategyId: "str_other" });
+  const rulesFor = (id: string): ExitRules | null =>
+    id === "str_book" ? { squareOffAt: "15:20", checkpoints: false } : null;
+
+  it("keeps its position past the account's minute, and flattens it at its own", async () => {
+    const h = harness({ positions: [book, other], rulesFor });
+    await h.engine.onSessionTick(at("15:11"), ACCOUNT);
+    expect(h.handedOff).toEqual([]);
+
+    await h.engine.onSessionTick(ACCOUNT, ACCOUNT);
+    expect(h.handedOff.map((s) => s.positionId)).toEqual(["pos_other"]);
+
+    await h.engine.onSessionTick(at("15:19") + 59_000, ACCOUNT);
+    expect(h.handedOff).toHaveLength(1);
+
+    await h.engine.onSessionTick(at("15:20"), ACCOUNT);
+    expect(h.handedOff.map((s) => s.positionId)).toEqual([
+      "pos_other",
+      "pos_book",
+    ]);
+    expect(h.handedOff[1]).toMatchObject({
+      exitReason: "SESSION_CLOSE",
+      side: "SELL",
+      qtyProposal: 10,
+    });
+  });
+
+  it("flattens at an earlier minute of its own, before the account's", async () => {
+    const h = harness({
+      positions: [book, other],
+      rulesFor: (id) => (id === "str_book" ? { squareOffAt: "14:00" } : null),
+    });
+    await h.engine.onSessionTick(at("14:00"), ACCOUNT);
+    expect(h.handedOff.map((s) => s.positionId)).toEqual(["pos_book"]);
+  });
+
+  it("sends one exit however many ticks follow its minute", async () => {
+    const h = harness({ positions: [book], rulesFor });
+    await h.engine.onSessionTick(at("15:20"), ACCOUNT);
+    await h.engine.onSessionTick(at("15:20") + 1_000, ACCOUNT);
+    await h.engine.onSessionTick(at("15:21"), ACCOUNT);
+    expect(h.handedOff).toHaveLength(1);
+  });
+
+  it("does nothing, and reads no exit in flight, before any minute is due", async () => {
+    const h = harness({ positions: [book, other], rulesFor });
+    await h.engine.onSessionTick(at("10:00"), ACCOUNT);
+    expect(h.handedOff).toEqual([]);
+    expect(h.lookups()).toBe(0);
   });
 });
 

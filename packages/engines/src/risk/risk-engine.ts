@@ -6,10 +6,12 @@ import {
   type Position,
   type RiskCheckName,
   type RiskCheckResult,
+  type RiskBook,
   type RiskDecision,
   type RiskLimits,
   type Signal,
 } from "@neelkanth/core";
+import { computeCharges } from "@neelkanth/broker";
 import { resolveLimits } from "./resolve-limits.js";
 import {
   describeFnoSizing,
@@ -183,6 +185,18 @@ export class RiskEngine {
             });
         }
       }
+
+      // --- A risk book's own envelope (PLAN.md 14.48 D2) ---
+      // In place of the global loss guards and sizing: the book's day stop,
+      // then its own money. Every check above applied to it as to any other.
+      // Entries only: an exit is exempt below whichever envelope holds it, so
+      // even a book that cannot be read never keeps a position open.
+      stage = "riskBook";
+      const book = riskIncreasing
+        ? (this.ports.readRiskBook?.(signal.strategyId) ?? null)
+        : null;
+      if (book !== null)
+        return await this.validateInBook(signal, book, position, checks);
 
       // --- Check 4: daily loss (risk-increasing only, plan/14 §4.3, §5) ---
       stage = "dailyLoss";
@@ -487,6 +501,119 @@ export class RiskEngine {
       result: { check: "positionSize", passed: true, detail },
       fnoSizing,
     };
+  }
+
+  /**
+   * The rest of a book strategy's checks (PLAN.md 14.48 D2): the book's day
+   * stop, its one-open limit, and a size from its own money — the most lots,
+   * up to its cap, whose loss at the stop with charges stays within its risk
+   * a trade and whose cost its cash covers. Entries only — `validate` never
+   * sends an exit here. Throws when the book's state cannot be read;
+   * `validate` blocks on that.
+   */
+  private async validateInBook(
+    signal: Signal,
+    book: RiskBook,
+    position: Position | null,
+    checks: RiskCheckResult[],
+  ): Promise<RiskDecision> {
+    if (this.ports.readRiskBookState === undefined)
+      throw new Error(`${book.name}: the book's state has no reader`);
+    const state = await this.ports.readRiskBookState(book, signal.strategyId);
+
+    const stopped =
+      book.maxLosingTradesPerDay > 0 &&
+      state.losingTradesToday >= book.maxLosingTradesPerDay;
+    checks.push({
+      check: "riskBook",
+      passed: !stopped,
+      detail: `${book.name}: ${String(state.losingTradesToday)} losing trade(s) today vs stop at ${String(book.maxLosingTradesPerDay)}`,
+    });
+    if (stopped)
+      return await this.finish(signal, checks, {
+        decision: "blocked",
+        failedCheck: "riskBook",
+        reason: `${book.name} is done for the day: ${String(state.losingTradesToday)} losing trades`,
+      });
+
+    const block = (reason: string, detail: string) =>
+      this.finish(
+        signal,
+        [...checks, { check: "positionSize", passed: false, detail }],
+        {
+          decision: "blocked",
+          failedCheck: "positionSize",
+          reason: `${book.name}: ${reason}`,
+        },
+      );
+    if (
+      position === null &&
+      state.strategyOpenPositions >= book.maxOpenPerStrategy
+    )
+      return await block(
+        `already ${String(state.strategyOpenPositions)} open of ${String(book.maxOpenPerStrategy)} for this strategy`,
+        "one open per side",
+      );
+    const stop = signal.stopLoss;
+    if (stop === undefined)
+      return await block("entry has no stop — cannot size by risk", "no stopLoss on signal");
+    const instrument = this.ports.readInstrument(signal.symbol);
+    if (instrument === null)
+      return await block(
+        `${signal.symbol} is not in the symbol master — lot size unknown`,
+        "instrument unknown",
+      );
+
+    const price = signal.contextSnapshot.price;
+    const lotSize = instrument.lotSize;
+    const charges = (at: number, qty: number, side: "BUY" | "SELL") =>
+      computeCharges(at, qty, side, book.charges);
+    const lossAtStop = (lots: number): number => {
+      const qty = lots * lotSize;
+      return (
+        Math.abs(price - stop) * qty +
+        charges(price, qty, "BUY") +
+        charges(stop, qty, "SELL")
+      );
+    };
+    const cost = (lots: number): number =>
+      price * lots * lotSize + charges(price, lots * lotSize, "BUY");
+    const cash = book.capital + state.realizedToday - state.investedValue;
+    const proposedLots =
+      signal.qtyProposal === undefined
+        ? book.maxLotsPerTrade
+        : Math.min(book.maxLotsPerTrade, Math.floor(signal.qtyProposal / lotSize));
+    const money = (n: number) => `₹${n.toFixed(0)}`;
+
+    if (lossAtStop(1) > book.riskPerTrade)
+      return await block(
+        `one lot loses ${money(lossAtStop(1))} at the stop with charges, over the ${money(book.riskPerTrade)} a trade`,
+        `risk ${money(lossAtStop(1))} > ${money(book.riskPerTrade)}`,
+      );
+    if (cost(1) > cash)
+      return await block(
+        `one lot costs ${money(cost(1))}, more than the ${money(cash)} the book has free`,
+        `cost ${money(cost(1))} > cash ${money(cash)}`,
+      );
+    if (proposedLots < 1)
+      return await block("the strategy proposed less than a lot", "qtyProposal under a lot");
+    let lots = 1;
+    while (
+      lots < proposedLots &&
+      lossAtStop(lots + 1) <= book.riskPerTrade &&
+      cost(lots + 1) <= cash
+    )
+      lots += 1;
+    const qty = lots * lotSize;
+    checks.push({
+      check: "positionSize",
+      passed: true,
+      detail: `${book.name}: ${String(lots)} lot(s), qty ${String(qty)} — loses ${money(lossAtStop(lots))} at the stop with charges (≤ ${money(book.riskPerTrade)}), costs ${money(cost(lots))} of ${money(cash)} free`,
+    });
+    return await this.finish(signal, checks, {
+      decision: "approved",
+      cappedQty: qty,
+    });
   }
 
   /** Persist the log (both ways), emit RISK_BLOCKED on a block, and return. */

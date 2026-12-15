@@ -31,6 +31,16 @@
  *          judged by the Phase 13 gate; again at IV 0.10 and 0.16. Keeps
  *          nothing in the database; the blind walks (about 20 s a session)
  *          are kept in --walk-cache, a file, and reused.
+ *   signals --date=YYYY-MM-DD | --from=… --to=…  [--top=10] [--walk-cache=<file>] [--json]
+ *          The confluence decision (17.17): every 5-minute candle's CE and PE
+ *          plan read through the candle pattern, the market's structure, a
+ *          chart pattern's break and the book's CPR and room, decided BUY_CE,
+ *          BUY_PE, WAIT, CONFLICT or NO_TRADE; each day's preferred signals,
+ *          best first; then every layer judged against the book's three
+ *          conditions on the index in gross R, the earlier two thirds of the
+ *          days and the last third apart. Order flow and liquidity read
+ *          NO_DATA: candles cannot show them. Keeps nothing; the walk cache is
+ *          the check's, shared.
  *
  * --interval=1m|3m|5m|60m (default 5m; PLAN.md 17.15): the candle size, each
  * its own book and records. 3m candles are built from 1m bars and hourly ones
@@ -93,8 +103,8 @@ if (!RESEARCH.test(db.databaseName))
   throw new Error(
     `refusing "${db.databaseName}": the virtual book reads and writes only neelkanth_research or a scratch neelkanth_it_*/neelkanth_ci_* database`,
   );
-if (command !== "day" && command !== "live" && command !== "report" && command !== "check" && command !== "status" && command !== "compare")
-  throw new Error("usage: virtual-book.mts <day|live|report|check|status|compare> [flags]");
+if (command !== "day" && command !== "live" && command !== "report" && command !== "check" && command !== "status" && command !== "compare" && command !== "signals")
+  throw new Error("usage: virtual-book.mts <day|live|report|check|status|compare|signals> [flags]");
 
 function required(name: string): string {
   const value = args.get(name);
@@ -140,14 +150,23 @@ const checkRange =
         slippage: number("slippage", 0.5),
       }
     : null;
+const signalsRange =
+  command === "signals"
+    ? {
+        ...(args.has("date")
+          ? { from: dateArg("date"), to: dateArg("date") }
+          : { from: dateArg("from"), to: dateArg("to") }),
+        top: number("top", 10),
+      }
+    : null;
 const basis = (args.get("basis") ?? "premium").toUpperCase();
 if (basis !== "PREMIUM" && basis !== "INDEX")
   throw new Error(`--basis is premium or index; got "${basis}"`);
 const timeframe = (args.get("interval") ?? "5m") as "1m" | "3m" | "5m" | "60m";
 if (!["1m", "3m", "5m", "60m"].includes(timeframe))
   throw new Error(`--interval is 1m, 3m, 5m or 60m; got "${timeframe}"`);
-if (command === "check" && timeframe !== "5m")
-  throw new Error("check runs on 5-minute candles only");
+if ((command === "check" || command === "signals") && timeframe !== "5m")
+  throw new Error(`${command} runs on 5-minute candles only`);
 
 const resolvers = (args.get("dns") ?? "").split(",").filter(Boolean);
 if (resolvers.length > 0) dns.setServers(resolvers);
@@ -159,13 +178,14 @@ const { loadCandlesBefore } = await import("../dist/odds/store.js");
 const { runBookDay } = await import("../dist/virtual-book/day.js");
 const { bookTable } = await import("../dist/virtual-book/report.js");
 const { parseWeeklyOption } = await import("../dist/virtual-book/premium.js");
-const { DEFAULT_BOOK_SETTINGS } = await import("../dist/virtual-book/settings.js");
+const { BOOK_ODDS_REQUEST, DEFAULT_BOOK_SETTINGS } = await import("../dist/virtual-book/settings.js");
 const { CHECK_GRID, bookTradesFor, walkForwardBook } = await import("../dist/virtual-book/check.js");
 const store = await import("../dist/virtual-book/store.js");
 const { renderStatus } = await import("../dist/virtual-book/status.js");
 const { buildCandles, sourceInterval, TIMEFRAMES } = await import("../dist/virtual-book/timeframe.js");
 const { renderComparison } = await import("../dist/virtual-book/compare.js");
 const { contractsToRefresh } = await import("../dist/virtual-book/live-fetch.js");
+const { bucketStats, confluenceDay, preferredSignals } = await import("../dist/virtual-book/confluence.js");
 /** The bars the timeframe's candles are built from, as stored and fetched. */
 const SOURCE = sourceInterval(timeframe);
 const WIDTH = { "1m": 60_000, "3m": 180_000, "5m": 300_000, "60m": 3_600_000 }[timeframe];
@@ -206,9 +226,9 @@ const STEP = 50;
 const walkSettings = {
   interval: timeframe,
   rule: DEFAULT_BLIND_WALK_RULE,
-  resampling: { replays: 10_000, seed: 0, window: 1 },
+  resampling: { ...BOOK_ODDS_REQUEST.resampling },
   hours: DEFAULT_GLOBAL_SETTINGS.marketHours,
-  allocatedCapital: 1_000_000,
+  allocatedCapital: BOOK_ODDS_REQUEST.allocatedCapital,
   limits: DEFAULT_GLOBAL_SETTINGS.globalRiskLimits,
 };
 
@@ -703,10 +723,158 @@ async function runCompare(): Promise<void> {
   }
 }
 
+type Confluent = ReturnType<typeof confluenceDay>[number];
+type Bucket = ReturnType<typeof bucketStats>[number];
+
+function confluentLine(rank: number, s: Confluent): string {
+  const g = s.signal.indexGrade;
+  const r =
+    g.exitPrice === null
+      ? null
+      : ((s.signal.side === "CE" ? 1 : -1) * (g.exitPrice - s.signal.entry)) /
+        Math.abs(s.signal.entry - s.signal.stop);
+  const after =
+    g.kind === "OPEN"
+      ? "still open"
+      : `${g.kind === "T2" ? "T2" : g.kind === "STOP" ? "stop" : "15:20 close"} ${clock(g.exitTs ?? 0)} (${r === null ? "—" : `${r >= 0 ? "+" : ""}${r.toFixed(2)}R`})`;
+  const c = s.confluence;
+  return [
+    `  #${String(rank)} ${s.signal.candle} ${s.signal.side} ${c.decision}`,
+    `${String(c.for)} for, ${String(c.against)} against`,
+    `odds ${share(s.signal.odds.targetFirst, s.signal.odds.replays)}`,
+    `entry ${String(s.signal.entry)} stop ${String(s.signal.stop)} T2 ${String(s.signal.t2)}`,
+    c.reasons.join("; ") || "—",
+    `after the fact: ${after}`,
+  ].join(" │ ");
+}
+
+function bucketTable(title: string, rows: readonly Bucket[]): void {
+  console.log(title);
+  console.log("  side  bucket                              signals  decided │     T2   stop │  avg R");
+  for (const b of rows)
+    console.log(
+      [
+        `  ${b.side.padEnd(5)}`,
+        b.bucket.padEnd(35),
+        String(b.signals).padStart(7),
+        String(b.decided).padStart(8),
+        "│",
+        share(b.t2, b.decided).padStart(6),
+        share(b.stop, b.decided).padStart(6),
+        "│",
+        (b.avgR === null ? "—" : `${b.avgR >= 0 ? "+" : ""}${b.avgR.toFixed(2)}`).padStart(6),
+        b.decided < 30 ? "  (under 30: too few to judge)" : "",
+      ].join(" "),
+    );
+}
+
+/** The confluence decision over stored days (17.17). Reads only. */
+async function runSignals(): Promise<void> {
+  if (signalsRange === null) throw new Error("unreachable");
+  const { from, to, top } = signalsRange;
+  const all: Candle[] = await loadCandlesBefore(db, [SYMBOL], "5m", to, 0);
+  const lastDay = await new CandlesRepository(db).findRange(SYMBOL, "5m", istDayStart(to), istDayStart(to) + DAY_MS);
+  const bars = [...all, ...lastDay];
+  const byDate = new Map<string, Candle[]>();
+  for (const b of bars) {
+    const key = istDateKey(b.ts);
+    const list = byDate.get(key) ?? [];
+    list.push(b);
+    byDate.set(key, list);
+  }
+  const dates = [...byDate.keys()].filter((d) => d >= from && d <= to).sort();
+
+  // The check's walk cache, under the same key: a session walked by either is reused.
+  const cachePath = args.get("walk-cache");
+  const walkKey = JSON.stringify({ rule: walkSettings.rule, resampling: walkSettings.resampling });
+  const cached = new Map<string, { rows: unknown[] }>();
+  if (cachePath !== undefined && fs.existsSync(cachePath))
+    for (const line of fs.readFileSync(cachePath, "utf8").split("\n")) {
+      if (line.trim() === "") continue;
+      const entry = JSON.parse(line) as { date: string; key: string; rows: unknown[] };
+      if (entry.key === walkKey) cached.set(entry.date, { rows: entry.rows });
+    }
+
+  const json = args.get("json") === "true";
+  const everything: { date: string; read: Confluent[] }[] = [];
+  for (const date of dates) {
+    const day = (byDate.get(date) ?? []).sort((a, b) => a.ts - b.ts);
+    try {
+      let walk = cached.get(date);
+      if (walk === undefined) {
+        const result = await blindWalk({ symbol: SYMBOL, date, earlier: bars, day, ...walkSettings });
+        walk = { rows: result.rows };
+        // Only a whole session is kept: today's is walked again next time.
+        if (cachePath !== undefined && result.manifest.complete)
+          fs.appendFileSync(cachePath, JSON.stringify({ date, key: walkKey, rows: result.rows }) + "\n");
+      }
+      const book = runBookDay({
+        date,
+        walk: walk as { rows: never[] },
+        day,
+        earlier: bars,
+        basis: "INDEX",
+        chooseContract: () => null,
+        optionBars: () => [],
+        onTime: () => true,
+        settings,
+        openingBalance: settings.capital,
+      });
+      const read = confluenceDay({ date, signals: book.signals, day, earlier: bars, minRoomR: settings.minRoomR });
+      everything.push({ date, read });
+      if (json) continue;
+      const count = (d: string) => read.filter((s: Confluent) => s.confluence.decision === d).length;
+      const best = preferredSignals(read).slice(0, top);
+      console.log(
+        `${date} │ ${String(walk.rows.length)} candles │ BUY_CE ${String(count("BUY_CE"))} BUY_PE ${String(count("BUY_PE"))} WAIT ${String(count("WAIT"))} CONFLICT ${String(count("CONFLICT"))} NO_TRADE ${String(count("NO_TRADE"))}`,
+      );
+      if (best.length === 0) console.log("  no preferred signal");
+      best.forEach((s: Confluent, i: number) => console.log(confluentLine(i + 1, s)));
+    } catch (error) {
+      if (!json) console.log(`${date} │ skipped: ${(error as Error).message}`);
+    }
+  }
+
+  // The earlier two thirds of the days and the last third, judged apart: a
+  // layer that helps only in one of them has not shown anything.
+  const split = everything.length >= 3 ? everything[Math.ceil((everything.length * 2) / 3)]?.date : undefined;
+  const earlier = everything.filter((d) => split === undefined || d.date < split).flatMap((d) => d.read);
+  const later = split === undefined ? [] : everything.filter((d) => d.date >= split).flatMap((d) => d.read);
+  if (json) {
+    console.log(
+      JSON.stringify({
+        from,
+        to,
+        settings,
+        days: everything.map((d) => ({ date: d.date, preferred: preferredSignals(d.read).slice(0, top) })),
+        split: split ?? null,
+        earlier: bucketStats(earlier),
+        later: bucketStats(later),
+      }),
+    );
+    return;
+  }
+  console.log("");
+  const span = (list: typeof everything) => `${list[0]?.date ?? "—"} … ${list.at(-1)?.date ?? "—"}, ${String(list.length)} day(s)`;
+  bucketTable(
+    `Each layer against the book's three conditions — ${span(split === undefined ? everything : everything.filter((d) => d.date < split))}`,
+    bucketStats(earlier),
+  );
+  if (split !== undefined) {
+    console.log("");
+    bucketTable(`The same on the later days — ${span(everything.filter((d) => d.date >= split))}`, bucketStats(later));
+  }
+  console.log("");
+  console.log("Index points in gross R (stop 1R, T2 2R; no charges or slippage): T2 at 33% only breaks even.");
+  console.log("Order flow and liquidity: NO_DATA — candles cannot show footprint, delta, absorption or the order book (17.18).");
+  console.log(`Settings ${JSON.stringify(settings)}; confluence version 1. Keeps nothing.`);
+}
+
 async function main(): Promise<void> {
   await client.connect();
   try {
-    if (command === "day") await runDay();
+    if (command === "signals") await runSignals();
+    else if (command === "day") await runDay();
     else if (command === "compare") await runCompare();
     else if (command === "report") await runReport();
     else if (command === "check") await runCheck();

@@ -3,6 +3,7 @@ import type {
   CandleInterval,
   DerivativeTarget,
   MarketContext,
+  SetupOddsPlan,
   StrategyVerdict,
 } from "@neelkanth/core";
 import type { IndicatorSpec } from "@neelkanth/indicators";
@@ -57,6 +58,30 @@ export interface StrategyDefinition<Params, State> {
   requiredIndicators(params: Params): readonly IndicatorSpec[];
   /** Whether this strategy requires a live option-chain snapshot. */
   readonly requiresOptionChain?: (params: Params) => boolean;
+  /**
+   * Whether this strategy decides on the Time Machine's odds (PLAN.md 14.48).
+   *
+   * When true the runner asks `oddsPlans` for the candle's plans, asks the
+   * research service for each one's odds, and only then calls `analyze` with
+   * the answers in `context.setupOdds`. A plan not answered within the bound
+   * means no decision on that candle — recorded as a HOLD with the reason,
+   * never analysed on a guess.
+   */
+  readonly requiresSetupOdds?: (params: Params) => boolean;
+  /**
+   * The plans to ask the odds of on this candle, from the context alone. Pure
+   * and synchronous like `analyze`, and called just before it on the same
+   * context; must not move `state`, which `analyze` alone advances. Empty
+   * when no plan can be set — `analyze` is then called with no odds and says
+   * why itself.
+   */
+  oddsPlans?(context: MarketContext, state: State): readonly SetupOddsPlan[];
+  /**
+   * Bars of context this strategy needs, when it needs more than the runner's
+   * window (PLAN.md 14.48: the virtual book reads the whole previous session
+   * and today's bars from the bell). Absent: the runner's window, as before.
+   */
+  contextBars?(params: Params): number;
   /** History needed before the first valid analysis (plan/15 §2). */
   warmupBars(params: Params): number;
   /**

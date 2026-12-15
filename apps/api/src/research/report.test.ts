@@ -43,7 +43,8 @@ describe("a daily report (8.5, D5)", () => {
     });
     expect(r?.features.symbol).toBe(SYM);
     expect(r?.patterns.length).toBeGreaterThan(0);
-    expect(r?.strategies).toHaveLength(14); // the plain-equity library joined at 16
+    // The plain-equity library joined at 16; VIRTUAL_BOOK at 14.48.
+    expect(r?.strategies).toHaveLength(15);
     expect(r?.trades.length).toBeGreaterThan(0);
     expect(r?.charts.trades).toHaveLength(r?.trades.length ?? -1);
     expect(r?.charts.day.chartId).toBe("2026-01-14|NSE:TESTCO-EQ|day");

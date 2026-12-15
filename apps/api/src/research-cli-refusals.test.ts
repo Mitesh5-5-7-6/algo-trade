@@ -282,12 +282,12 @@ describe("virtual-book.mts refuses a database it must not touch (17.11)", () => 
 
   it("refuses the one MONGO_URI names when --db is absent, on every command", () => {
     for (const db of ["neelkanth", "neelkanth_live", "neelkanth_paper"])
-      for (const command of ["day", "live", "report", "status", "compare"]) {
+      for (const command of ["day", "live", "report", "status", "compare", "signals"]) {
         const r = run("virtual-book.mts", [command], NOWHERE(db));
         expect(r.status).toBe(1);
         expect(r.stderr).toMatch(BOOK_REFUSED(db));
       }
-    // Fifteen processes, each one loading the script: past the 5 s default.
+    // Eighteen processes, each one loading the script: past the 5 s default.
   }, 60_000);
 
   it("refuses a candle size it has no book for, and the check off 5 minutes, before connecting (17.15)", () => {
@@ -305,7 +305,14 @@ describe("virtual-book.mts refuses a database it must not touch (17.11)", () => 
     );
     expect(check.status).toBe(1);
     expect(check.stderr).toMatch(/check runs on 5-minute candles only/);
-  }, 20_000);
+    const signals = run(
+      "virtual-book.mts",
+      ["signals", "--date=2026-12-07", "--interval=3m"],
+      NOWHERE("neelkanth_research"),
+    );
+    expect(signals.status).toBe(1);
+    expect(signals.stderr).toMatch(/signals runs on 5-minute candles only/);
+  }, 30_000);
 
   it("lets the research and scratch databases through", () => {
     for (const db of ["neelkanth_research", "neelkanth_it_book"]) {

@@ -1262,6 +1262,110 @@ describe("opting out of square-off takes step-up (§3.6)", () => {
 });
 
 /**
+ * PLAN.md 14.48.5: a later square-off of a strategy's own, or declining the
+ * checkpoints, leaves a position in the market longer — step-up, as opting
+ * out of the square-off. An earlier square-off only adds a way out.
+ */
+describe("a later square-off, or no checkpoints, takes step-up (14.48)", () => {
+  it.each([
+    ["a square-off after the account's 15:12", { squareOffAt: "15:20" }],
+    ["declining the checkpoints", { checkpoints: false }],
+  ])("on create: %s", async (_label, exitRules) => {
+    makeApp();
+    const res = await app.inject({
+      method: "POST",
+      url: "/strategies",
+      payload: { ...createBody, exitRules, stepUpPassword: "pw" },
+    });
+    expect(res.statusCode).toBe(201);
+    expect(res.json<StrategyConfig>().exitRules).toEqual(exitRules);
+    expect(stepUps).toEqual(["pw"]);
+  });
+
+  it("not for an earlier square-off, nor for re-sending what it has", async () => {
+    makeApp();
+    const created = (
+      await app.inject({
+        method: "POST",
+        url: "/strategies",
+        payload: { ...createBody, exitRules: { squareOffAt: "14:00" } },
+      })
+    ).json<StrategyConfig>();
+    expect(stepUps).toEqual([]);
+
+    // Later than 14:00, still before the account's minute: later than now.
+    await app.inject({
+      method: "PATCH",
+      url: `/strategies/${created.strategyId}`,
+      payload: { exitRules: { squareOffAt: "15:00" }, stepUpPassword: "pw" },
+    });
+    expect(stepUps).toEqual(["pw"]);
+    await app.inject({
+      method: "PATCH",
+      url: `/strategies/${created.strategyId}`,
+      payload: { exitRules: { squareOffAt: "15:00" } },
+    });
+    expect(stepUps).toEqual(["pw"]);
+  });
+
+  it("refuses a square-off minute outside the session", async () => {
+    makeApp();
+    for (const squareOffAt of ["15:30", "09:00", "3:20"]) {
+      const res = await app.inject({
+        method: "POST",
+        url: "/strategies",
+        payload: { ...createBody, exitRules: { squareOffAt } },
+      });
+      expect(res.statusCode).toBe(400);
+    }
+  });
+});
+
+/** PLAN.md 14.48.4 (D2): a strategy is put in a risk book when it is made. */
+describe("a strategy's risk book (14.48)", () => {
+  it("is kept when it names a book", async () => {
+    makeApp();
+    const res = await app.inject({
+      method: "POST",
+      url: "/strategies",
+      payload: { ...createBody, riskBook: "VIRTUAL_BOOK" },
+    });
+    expect(res.statusCode).toBe(201);
+    expect(res.json<StrategyConfig>().riskBook).toBe("VIRTUAL_BOOK");
+  });
+
+  it("is refused when it names no book", async () => {
+    makeApp();
+    const res = await app.inject({
+      method: "POST",
+      url: "/strategies",
+      payload: { ...createBody, riskBook: "NOPE" },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toContain("not a risk book");
+  });
+
+  it("cannot be changed by an edit", async () => {
+    makeApp();
+    const created = (
+      await app.inject({
+        method: "POST",
+        url: "/strategies",
+        payload: createBody,
+      })
+    ).json<StrategyConfig>();
+    const res = await app.inject({
+      method: "PATCH",
+      url: `/strategies/${created.strategyId}`,
+      payload: { name: "renamed", riskBook: "VIRTUAL_BOOK" },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json<StrategyConfig>()).toMatchObject({ name: "renamed" });
+    expect(res.json<StrategyConfig>().riskBook).toBeUndefined();
+  });
+});
+
+/**
  * Task 3.7 (D5): POST /positions/:positionId/exit — behind step-up, because
  * it sends a live market order and must not be a stray click.
  */
