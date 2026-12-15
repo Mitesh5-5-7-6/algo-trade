@@ -2,14 +2,23 @@ import type {
   CandleInterval,
   ExitRules,
   DerivativeTarget,
+  Instrument,
   MarketContext,
+  PremiumLevels,
+  SetupOddsAnswer,
+  SetupOddsQuestion,
   Signal,
   StrategyConfig,
   StrategyVerdict,
 } from "@neelkanth/core";
 import {
+  carryOntoPremium,
+  intervalMs,
+  istDateKey,
+  IST_OFFSET_MS,
   marketContextOf,
   provenanceOf,
+  SetupOddsSchema,
   strategyVersionOf,
 } from "@neelkanth/core";
 import { indicatorKey } from "@neelkanth/indicators";
@@ -39,6 +48,11 @@ interface PendingSignal {
   readonly instanceKey: string;
   readonly side: "BUY" | "SELL";
 }
+
+/** A candle's odds for one instance, keyed by plan, or why there are none. */
+type OddsAsked =
+  | { odds: Record<string, SetupOddsAnswer> }
+  | { reason: string };
 
 /** A live per-(strategy, symbol) instance; state is private to the strategy. */
 interface Instance {
@@ -97,6 +111,64 @@ export interface StrategyRunnerDeps {
    * and every fingerprint kept from it — is unchanged.
    */
   recordNotReady?: boolean;
+  /**
+   * How long a strategy that decides on the Time Machine's odds waits for
+   * them (PLAN.md 14.48, design D1): 30 s. No answer by then is no decision
+   * on that candle, recorded as a HOLD with the reason.
+   */
+  setupOddsTimeoutMs?: number;
+  /**
+   * Starts that bound and returns its cancel. Injected, as the clock is; the
+   * host's own timer when absent.
+   */
+  startTimer?: (ms: number, onElapsed: () => void) => () => void;
+}
+
+/** What a verdict trades, at what price, and its plan on that price. */
+interface ResolvedTrade {
+  symbol: string;
+  price: number;
+  /** The analysed series, when the trade is on a contract derived from it. */
+  underlying?: string;
+  /** The verdict's `underlyingLevels` on the contract's premium (14.48 D5). */
+  premiumLevels?: PremiumLevels;
+}
+
+/**
+ * An index plan on a resolved option's premium (`carryOntoPremium`), or null:
+ * a contract without an option's terms cannot be carried by Greeks.
+ */
+function carriedLevels(
+  contract: Instrument,
+  levels: NonNullable<StrategyVerdict["underlyingLevels"]>,
+  market: { spot: number; premium: number; at: number },
+): PremiumLevels | null {
+  const { kind, strike, expiry, optionType } = contract;
+  if (
+    kind !== "OPTION" ||
+    strike === undefined ||
+    expiry === undefined ||
+    optionType === undefined
+  )
+    return null;
+  return carryOntoPremium(
+    { optionType, strike, expiry },
+    market,
+    levels,
+    contract.tickSize,
+  );
+}
+
+/** The host's timer, reached without a runtime's types (the engines carry none). */
+function hostTimer(ms: number, onElapsed: () => void): () => void {
+  const host = globalThis as unknown as {
+    setTimeout(handler: () => void, ms: number): unknown;
+    clearTimeout(handle: unknown): void;
+  };
+  const handle = host.setTimeout(onElapsed, ms);
+  return () => {
+    host.clearTimeout(handle);
+  };
 }
 
 /**
@@ -114,7 +186,14 @@ export class StrategyRunner {
   private readonly candleWindow: number;
   private readonly maxErrors: number;
   private readonly maxPendingSignals: number;
+  private readonly setupOddsTimeoutMs: number;
+  private readonly startTimer: (ms: number, onElapsed: () => void) => () => void;
   private readonly now: () => number;
+  /**
+   * Instances whose odds are still being asked, so a candle closing while the
+   * last one is undecided is recorded as such rather than decided twice over.
+   */
+  private readonly deciding = new Set<string>();
   /** `${strategyId}|${symbol}` → instance. */
   private readonly instances = new Map<string, Instance>();
   /** Latest closed candle per `${symbol}|${interval}` (matched by ts). */
@@ -139,6 +218,8 @@ export class StrategyRunner {
     this.candleWindow = deps.candleWindow ?? 50;
     this.maxErrors = deps.maxErrors ?? 5;
     this.maxPendingSignals = deps.maxPendingSignals ?? 500;
+    this.setupOddsTimeoutMs = deps.setupOddsTimeoutMs ?? 30_000;
+    this.startTimer = deps.startTimer ?? hostTimer;
     this.now = deps.now ?? (() => Date.now());
   }
 
@@ -365,14 +446,23 @@ export class StrategyRunner {
       const session = await this.deps.ports.readSession();
       if (session.phase !== "open") return;
 
-      const candles = await this.deps.ports.readCandleWindow(
+      // Read once, as long as the longest any instance needs, and each handed
+      // its own length: a strategy that asks for no more than the window
+      // sees exactly the bars it saw before (PLAN.md 14.48).
+      const barsFor = (instance: Instance): number =>
+        Math.max(this.candleWindow, instance.strategy.contextBars() ?? 0);
+      const window = await this.deps.ports.readCandleWindow(
         payload.symbol,
         interval,
-        this.candleWindow,
+        Math.max(...instances.map(barsFor)),
       );
       const sentiment = await this.deps.ports.readSentiment(payload.symbol);
+      // Decided last, so the wait for the Time Machine never delays a
+      // strategy that does not ask it.
+      const asking: { instance: Instance; context: MarketContext }[] = [];
 
       for (const instance of instances) {
+        const candles = window.slice(-barsFor(instance));
         // Readiness gating (plan/18 §4): every required indicator present.
         const missing = instance.strategy
           .requiredIndicators()
@@ -431,14 +521,186 @@ export class StrategyRunner {
             : { optionChain }),
         });
 
+        if (instance.strategy.requiresSetupOdds()) {
+          asking.push({ instance, context });
+          continue;
+        }
         await this.runOne(instance, context, candle.ts);
         // The bar moved this instance's state, whatever it decided — a HOLD
         // still advances an opening range and the previous bar's EMAs.
         await this.persistState(instance);
       }
+
+      // Asked together, so two of them still answer within one bound; decided
+      // one at a time, so their orders reach risk in turn as every other's do.
+      const asked = await Promise.all(
+        asking.map(({ instance, context }) => this.oddsFor(instance, context)),
+      );
+      for (const [i, { instance, context }] of asking.entries()) {
+        const answer = asked[i];
+        if (answer !== undefined && answer !== null)
+          await this.decideOnOdds(instance, context, answer);
+      }
     } catch (error) {
       this.deps.onError(error, { where: "onIndicatorsUpdated" });
     }
+  }
+
+  /**
+   * A strategy that decides on the Time Machine's odds (PLAN.md 14.48,
+   * design D1): its plans, their odds from the research service within the
+   * bound, then `analyze` with the answers in the context — still pure.
+   *
+   * Fail-closed. Any plan not answered — no source, a refusal, the bound
+   * passed, an answer with no odds in it — and the candle is not analysed at
+   * all: it is recorded as a HOLD saying why, never decided on a guess.
+   */
+  private async decideOnOdds(
+    instance: Instance,
+    context: MarketContext,
+    asked: OddsAsked,
+  ): Promise<void> {
+    if ("reason" in asked) {
+      await this.recordUndecided(instance, context, asked.reason);
+      return;
+    }
+    await this.runOne(
+      instance,
+      { ...context, setupOdds: asked.odds },
+      context.candle.ts,
+    );
+    await this.persistState(instance);
+  }
+
+  /**
+   * The candle's odds for one instance, or why there are none; null when its
+   * plans threw, which is counted as the strategy's error and decides nothing.
+   */
+  private async oddsFor(
+    instance: Instance,
+    context: MarketContext,
+  ): Promise<OddsAsked | null> {
+    const key = `${instance.strategyId}|${instance.symbol}`;
+    if (this.deciding.has(key))
+      return { reason: "the previous candle's odds are still being asked" };
+    let plans: readonly SetupOddsQuestion[];
+    try {
+      plans = this.questionsFor(instance, context);
+    } catch (error) {
+      this.analyzeFailed(instance, error, "oddsPlans");
+      return null;
+    }
+    this.deciding.add(key);
+    try {
+      return await this.askSetupOdds(plans);
+    } finally {
+      this.deciding.delete(key);
+    }
+  }
+
+  /**
+   * The strategy's plans as the research service is asked them: on the
+   * analysed series, at the IST date and close of the candle (the Time
+   * Machine's `--date`, `--time`).
+   */
+  private questionsFor(
+    instance: Instance,
+    context: MarketContext,
+  ): SetupOddsQuestion[] {
+    const plans = instance.strategy.oddsPlans(context);
+    if (new Set(plans.map((p) => p.key)).size !== plans.length)
+      throw new Error("two of the candle's plans share a key");
+    const { candle } = context;
+    const closeTs = candle.ts + intervalMs(candle.interval);
+    const date = istDateKey(candle.ts);
+    const time = new Date(closeTs + IST_OFFSET_MS).toISOString().slice(11, 16);
+    return plans.map((plan) => ({
+      ...plan,
+      symbol: instance.symbol,
+      date,
+      time,
+    }));
+  }
+
+  /** Every plan's odds within the bound, or why not. Never rejects. */
+  private async askSetupOdds(
+    questions: readonly SetupOddsQuestion[],
+  ): Promise<OddsAsked> {
+    if (questions.length === 0) return { odds: {} };
+    const ports = this.deps.ports;
+    if (ports.readSetupOdds === undefined)
+      return {
+        reason: "no odds source: the research service is not configured",
+      };
+    const read = ports.readSetupOdds.bind(ports);
+    const seconds = this.setupOddsTimeoutMs / 1000;
+    let cancel: () => void = () => undefined;
+    const bound = new Promise<never>((_resolve, reject) => {
+      cancel = this.startTimer(this.setupOddsTimeoutMs, () => {
+        reject(
+          new Error(
+            `the research service did not answer within ${String(seconds)} s`,
+          ),
+        );
+      });
+    });
+    try {
+      const answers = await Promise.race([
+        Promise.all(questions.map((q) => read(q))),
+        bound,
+      ]);
+      const odds: Record<string, SetupOddsAnswer> = {};
+      for (const [i, question] of questions.entries()) {
+        const parsed = SetupOddsSchema.safeParse(answers[i]);
+        if (!parsed.success)
+          return {
+            reason: `the research service's answer for ${question.key} held no odds`,
+          };
+        odds[question.key] = { question, odds: parsed.data };
+      }
+      return { odds };
+    } catch (error) {
+      return {
+        reason: error instanceof Error ? error.message : String(error),
+      };
+    } finally {
+      cancel();
+    }
+  }
+
+  /** A candle the strategy could not decide, kept as a HOLD saying why. */
+  private async recordUndecided(
+    instance: Instance,
+    context: MarketContext,
+    reason: string,
+  ): Promise<void> {
+    await this.deps.ports.persistSignal(
+      this.toSignal(
+        instance,
+        { side: "HOLD", confidence: 0, reason: `undecided: ${reason}` },
+        context,
+        context.candle.ts,
+        { symbol: instance.symbol, price: context.candle.close },
+      ),
+    );
+    this.deps.onError(new Error("setup odds unanswered"), {
+      where: "setupOdds",
+      strategyId: instance.strategyId,
+      symbol: instance.symbol,
+      reason,
+    });
+  }
+
+  /** A throw from strategy code: counted, and the strategy stopped at the limit. */
+  private analyzeFailed(instance: Instance, error: unknown, where: string): void {
+    instance.errorCount += 1;
+    if (instance.errorCount >= this.maxErrors) instance.errored = true;
+    this.deps.onError(error, {
+      where,
+      strategyId: instance.strategyId,
+      symbol: instance.symbol,
+      errored: instance.errored,
+    });
   }
 
   /** Analyze one instance, record the signal, and forward if actionable. */
@@ -451,23 +713,16 @@ export class StrategyRunner {
     try {
       verdict = instance.strategy.analyze(context); // pure; may throw (plan/15 §7)
     } catch (error) {
-      instance.errorCount += 1;
-      if (instance.errorCount >= this.maxErrors) instance.errored = true;
-      this.deps.onError(error, {
-        where: "analyze",
-        strategyId: instance.strategyId,
-        symbol: instance.symbol,
-        errored: instance.errored,
-      });
+      this.analyzeFailed(instance, error, "analyze");
       return;
     }
     instance.errorCount = 0;
 
     const trade = this.resolveTrade(instance, verdict, context, ts);
-    if (trade === null) {
+    if ("refused" in trade) {
       // Recorded as a HOLD so the evaluation is not lost — the strategy DID
       // decide, and a silent drop would read as "the strategy never ran".
-      const reason = `contract unresolved or unpriced: ${verdict.reason}`;
+      const reason = `${trade.refused}: ${verdict.reason}`;
       await this.deps.ports.persistSignal(
         this.toSignal(
           instance,
@@ -477,11 +732,14 @@ export class StrategyRunner {
           { symbol: instance.symbol, price: context.candle.close },
         ),
       );
-      this.deps.onError(new Error("derivative contract unavailable"), {
-        where: "resolveTrade",
-        strategyId: instance.strategyId,
-        symbol: instance.symbol,
-      });
+      // A contract that cannot be had is a fault; levels that do not carry
+      // onto its premium are the market's answer, as the PC run skips them.
+      if (trade.fault)
+        this.deps.onError(new Error("derivative contract unavailable"), {
+          where: "resolveTrade",
+          strategyId: instance.strategyId,
+          symbol: instance.symbol,
+        });
       return;
     }
 
@@ -675,35 +933,57 @@ export class StrategyRunner {
    * handing risk the index level (25,000) for a trade whose unit costs the
    * premium (150) would misprice the position by two orders of magnitude.
    *
-   * Returns null when the contract cannot be resolved or priced — the caller
+   * Refuses when the contract cannot be resolved or priced — the caller
    * records the decision and declines to forward it. Never falls back to the
    * underlying: an index has no tradable contract, so "trade the thing I
    * analysed" is not a safe default here, it is a guaranteed rejection.
+   *
+   * A verdict that set its plan on the index (`underlyingLevels`, 14.48 D5)
+   * has it carried onto the contract's premium here, the first point the
+   * premium is known, and is refused when the levels do not carry.
    */
   private resolveTrade(
     instance: Instance,
     verdict: StrategyVerdict,
     context: MarketContext,
     ts: number,
-  ): { symbol: string; price: number; underlying?: string } | null {
+  ): ResolvedTrade | { refused: string; fault: boolean } {
     const target = instance.strategy.derivative();
     const spot = context.candle.close;
     if (target === null || verdict.side === "HOLD") {
       return { symbol: instance.symbol, price: spot };
     }
+    const unavailable = {
+      refused: "contract unresolved or unpriced",
+      fault: true,
+    };
     const contract = this.deps.ports.resolveContract(
       target,
       verdict.side,
       spot,
       ts,
     );
-    if (contract === null) return null;
+    if (contract === null) return unavailable;
     const price = this.deps.ports.readPrice(contract.symbol);
     // No price means the contract is resolved but not yet streaming. Refusing
     // is the same rule the Paper Broker applies (plan/11 §9): never invent a
     // fill price, and never size against one either.
-    if (price === null || price <= 0) return null;
-    return { symbol: contract.symbol, price, underlying: instance.symbol };
+    if (price === null || price <= 0) return unavailable;
+    const trade = { symbol: contract.symbol, price, underlying: instance.symbol };
+    const levels = verdict.underlyingLevels;
+    if (levels === undefined) return trade;
+    const premiumLevels = carriedLevels(contract, levels, {
+      spot,
+      premium: price,
+      // The candle's close, as the PC run reads the Greeks.
+      at: context.candle.ts + intervalMs(context.candle.interval),
+    });
+    return premiumLevels === null
+      ? {
+          refused: `the plan's levels do not carry onto ${contract.symbol} at ${String(price)}`,
+          fault: false,
+        }
+      : { ...trade, premiumLevels };
   }
 
   private toSignal(
@@ -711,17 +991,24 @@ export class StrategyRunner {
     verdict: StrategyVerdict,
     context: MarketContext,
     ts: number,
-    trade: { symbol: string; price: number; underlying?: string },
+    trade: ResolvedTrade,
   ): Signal {
+    // Levels set on the index, carried onto the premium (14.48 D5), come
+    // first; a strategy that trades what it analysed has them as they are.
+    const levels =
+      trade.premiumLevels ??
+      (trade.underlying === undefined ? verdict.underlyingLevels : undefined);
     // Percentage stops resolve against the price actually being traded
     // (plan/15 §2): the strategy names a fraction because it could not know
     // the premium; this is the first point at which it is known.
     const stopLoss =
+      levels?.stop ??
       verdict.stopLoss ??
       (verdict.stopLossPct === undefined
         ? undefined
         : trade.price * (1 - verdict.stopLossPct));
     const target =
+      levels?.target ??
       verdict.target ??
       (verdict.targetPct === undefined
         ? undefined
@@ -770,11 +1057,19 @@ export class StrategyRunner {
             qtyProposal: held.qty,
           }),
       reason: verdict.reason,
+      ...(verdict.detail === undefined ? {} : { detail: verdict.detail }),
+      ...(trade.premiumLevels === undefined
+        ? {}
+        : { premiumLevels: trade.premiumLevels }),
       contextSnapshot: {
         price: trade.price,
         indicators: context.indicators,
         session: context.session.phase,
         sentiment: context.sentiment,
+        // The odds the decision stood on, so a replay need not ask again.
+        ...(context.setupOdds === undefined
+          ? {}
+          : { setupOdds: context.setupOdds }),
       },
       // What the decision stood on, for the Trade it may become (§2.1). The
       // ANALYSED bar: for a derivative that is the underlying's, the data the

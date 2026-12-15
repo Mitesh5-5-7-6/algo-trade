@@ -539,6 +539,25 @@ describe("StrategiesRepository (plan/07, plan/15 §8)", () => {
     const repo = new StrategiesRepository(connection.db);
     expect(await repo.update("ghost", { name: "x" })).toBeNull();
   });
+
+  /**
+   * PLAN.md 14.48.4: the book's members, enabled or not, deleted or not — a
+   * deleted member's trades closed today are still the book's, never the 16's.
+   */
+  it("finds every strategy in a risk book, whatever its state", async () => {
+    const repo = new StrategiesRepository(connection.db);
+    await repo.create(config({ strategyId: "book_pe", riskBook: "VIRTUAL_BOOK" }));
+    await repo.create(config({ strategyId: "book_ce", riskBook: "VIRTUAL_BOOK" }));
+    await repo.create(config({ strategyId: "plain" }));
+    await repo.setEnabled("book_ce", true);
+    await repo.softDelete("book_ce");
+
+    const members = await repo.findInRiskBooks();
+    expect(members.map((s) => [s.strategyId, s.riskBook]).sort()).toEqual([
+      ["book_ce", "VIRTUAL_BOOK"],
+      ["book_pe", "VIRTUAL_BOOK"],
+    ]);
+  });
 });
 
 describe("day-stats aggregations (plan/06 §4 read model)", () => {

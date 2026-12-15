@@ -46,6 +46,29 @@ export const ExitRulesSchema = z.object({
    * a bar is judged, effective from the next bar (design §5.1 Q3).
    */
   trailingStopPct: z.number().gt(0).lt(1).optional(),
+  /**
+   * This strategy's own square-off minute, IST, in place of the account's
+   * `marketHours.squareOff` (PLAN.md 14.48: the virtual book is out at 15:20,
+   * the close of the 15:15 candle, as the PC run it is compared with). Still
+   * the square-off — the flatten on the session tick, retried until done —
+   * only at another minute. Within the session, before its 15:30 close.
+   */
+  squareOffAt: z
+    .string()
+    .regex(/^\d{2}:\d{2}$/)
+    .refine((t) => t >= "09:15" && t < "15:30", {
+      message: "a square-off minute within the session, 09:15–15:29",
+    })
+    .optional(),
+  /**
+   * Whether the Exit Engine's checkpoints (PLAN.md 14.17, 14.19) judge this
+   * strategy's positions. **Absent means true.** False leaves them to their
+   * stop, target and time rules alone: the virtual book's rule is T2 or the
+   * stop, with no early exit and no moved stop (its design §6.1 step 9), and
+   * a checkpoint would make it a different strategy from the one it is
+   * compared with.
+   */
+  checkpoints: z.boolean().optional(),
 });
 export type ExitRules = z.infer<typeof ExitRulesSchema>;
 
@@ -94,6 +117,14 @@ export const StrategyConfigSchema = z.object({
    * Absent, it shares the account's capital as before.
    */
   allocatedCapital: z.number().positive().optional(),
+  /**
+   * The named risk book this strategy is held to instead of the global
+   * envelope (PLAN.md 14.48 D2), e.g. "VIRTUAL_BOOK". Its capital, risk a
+   * trade, open limit and day stop are the book's; the global loss guards
+   * neither apply to it nor count its trades. Absent: the global envelope,
+   * as before. A name no book has blocks every entry, fail-closed.
+   */
+  riskBook: z.string().min(1).optional(),
   enabled: z.boolean(),
   status: StrategyStatusSchema,
   /**

@@ -15,7 +15,7 @@ import {
   priorSession,
   type ChartReading,
   type SignalCheck,
-} from "./signal.js";
+} from "@neelkanth/strategies";
 import { computeCharges } from "@neelkanth/broker";
 
 const EPSILON = 1e-9;

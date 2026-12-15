@@ -352,4 +352,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify(request),
     }),
+  /** The event calendar for a date range (PLAN.md 20.12). IST dates, both included. */
+  events: (from: string, to: string) =>
+    apiFetch<MarketEvent[]>(
+      `/research/events?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
+    ),
+  /** The News page's market-moving view of the headlines since the last close. */
+  marketNews: () => apiFetch<MarketNewsView>("/research/news?view=market"),
 };

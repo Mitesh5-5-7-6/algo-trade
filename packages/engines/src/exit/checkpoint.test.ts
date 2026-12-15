@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type {
   CheckpointOddsRow,
   CheckpointOddsTable,
+  ExitRules,
   PivotLevels,
   Position,
   SessionContext,
@@ -89,6 +90,7 @@ function harness(
   position: Position,
   odds: CheckpointOddsTable | null,
   pivots: PivotLevels | null = null,
+  rules: ExitRules | null = null,
 ) {
   const open = [position];
   const handedOff: Signal[] = [];
@@ -105,7 +107,7 @@ function harness(
       readSession: () => Promise.resolve(session),
       persistSignal: () => Promise.resolve(),
       hasExitInFlight: () => Promise.resolve(false),
-      readExitRules: () => null,
+      readExitRules: () => rules,
       updateStopLoss: (_id, stop) => {
         stops.push(stop);
         if (open[0] !== undefined) open[0] = { ...open[0], stopLoss: stop };
@@ -264,5 +266,57 @@ describe("a rebound trade (14.19 rule 3)", () => {
     const h = harness(put, table(row(0.003, 1, 0.9)), pivots);
     await h.engine.onCandleClosed(bar(230, 215));
     expect(h.targets).toEqual([]);
+  });
+});
+
+/**
+ * A strategy that declines the checkpoints (PLAN.md 14.48.5): the virtual
+ * book is out at its target or its stop, nothing between — the rule the PC
+ * run it is compared with keeps (its design §6.1 step 9).
+ */
+describe("checkpoints declined (14.48)", () => {
+  const declined: ExitRules = { checkpoints: false };
+
+  it("does not sell at T1, nor move the stop, however unlikely T2 is", async () => {
+    const h = harness(put, table(row(0.003, 1, 0.1)), null, declined);
+    await h.engine.onCandleClosed(bar(262, 250)); // T1
+    await h.engine.onCandleClosed(bar(306, 290)); // T2
+    expect(h.handedOff).toEqual([]);
+    expect(h.stops).toEqual([]);
+  });
+
+  it("does not exit at SL1 or SL2, however unlikely a bounce is", async () => {
+    const h = harness(put, table(row(0.0015, 2, 0.1), row(0.0015, 1, 0.1)), null, declined);
+    await h.engine.onCandleClosed(bar(215, 199)); // SL1
+    await h.engine.onCandleClosed(bar(195, 181)); // SL2
+    expect(h.handedOff).toEqual([]);
+  });
+
+  it("does not make a rebound trade's target T1", async () => {
+    const pivots: PivotLevels = { pivot: 25_700, s1: 25_550, r1: 25_850 };
+    const h = harness({ ...put, openedAt: BAR_TS }, table(row(0.003, 1, 0.9)), pivots, declined);
+    await h.engine.onCandleClosed(bar(230, 215));
+    expect(h.targets).toEqual([]);
+  });
+
+  it("still exits at the target and at the stop", async () => {
+    const atTarget = harness(put, table(row(0.003, 1, 0.1)), null, declined);
+    await atTarget.engine.onCandleClosed(bar(349, 330));
+    expect(atTarget.handedOff[0]).toMatchObject({
+      exitReason: "TAKE_PROFIT",
+      reason: "exit: target",
+    });
+    const atStop = harness(put, table(row(0.0015, 2, 0.1)), null, declined);
+    await atStop.engine.onCandleClosed(bar(200, 163));
+    expect(atStop.handedOff[0]).toMatchObject({
+      exitReason: "STOP_LOSS",
+      reason: "exit: stop",
+    });
+  });
+
+  it("is on when the rules say nothing of it", async () => {
+    const h = harness(put, table(row(0.003, 1, 0.25)), null, { maxHoldMinutes: 600 });
+    await h.engine.onCandleClosed(bar(262, 250));
+    expect(h.handedOff[0]?.reason).toBe("exit: checkpoint T1, chance of T2 25%");
   });
 });

@@ -18,6 +18,8 @@ export const RiskCheckNameSchema = z.enum([
   "weeklyLoss",
   /** Losses in a row this session (PLAN.md 14.42) — logged when the runtime reads it. */
   "lossStreak",
+  /** A risk book's own day stop (PLAN.md 14.48) — in place of the three above. */
+  "riskBook",
   "positionSize",
 ]);
 export type RiskCheckName = z.infer<typeof RiskCheckNameSchema>;

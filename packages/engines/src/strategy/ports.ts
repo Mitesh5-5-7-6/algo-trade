@@ -7,6 +7,8 @@ import type {
   SessionContext,
   Signal,
   OptionChainSnapshot,
+  SetupOdds,
+  SetupOddsQuestion,
 } from "@neelkanth/core";
 import type { IndicatorSpec } from "@neelkanth/indicators";
 import type { PublishFn } from "../market-data/ports.js";
@@ -32,6 +34,16 @@ export interface StrategyPorts {
   readSentiment(symbol: string): Promise<number>;
   /** Latest normalized option chain; absent when the feed has no chain data. */
   readOptionChain?(underlying: string): Promise<OptionChainSnapshot | null>;
+  /**
+   * The Time Machine's odds for one plan (PLAN.md 14.48), asked of the
+   * research service for a strategy that declares `requiresSetupOdds`.
+   *
+   * Rejects, in words the operator can act on, when there is no answer — a
+   * refusal, a service asleep, an answer with no odds in it. The runner
+   * bounds it too, and either way the candle is recorded as undecided.
+   * Absent: such a strategy is never analysed, and every candle says why.
+   */
+  readSetupOdds?(question: SetupOddsQuestion): Promise<SetupOdds>;
   /** Persist the decision to `signals` — sole owner (plan/02 §8, plan/07). */
   persistSignal(signal: Signal): Promise<void>;
   /**

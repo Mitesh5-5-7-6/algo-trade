@@ -45,6 +45,18 @@ export class StrategiesRepository {
     return docs.map((doc) => StrategyConfigSchema.parse(doc));
   }
 
+  /**
+   * Every strategy held to a named risk book (PLAN.md 14.48), enabled or not
+   * and deleted or not: a book's trades stay the book's after its strategy is
+   * switched off, and must never be counted against the global guards.
+   */
+  async findInRiskBooks(): Promise<StrategyConfig[]> {
+    const docs = await this.collection
+      .find({ riskBook: { $exists: true } }, { projection: { _id: 0 } })
+      .toArray();
+    return docs.map((doc) => StrategyConfigSchema.parse(doc));
+  }
+
   /** Patch config/params; validates the merged result. Returns null if absent. */
   async update(
     strategyId: string,

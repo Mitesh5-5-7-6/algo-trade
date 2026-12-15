@@ -1,4 +1,4 @@
-import { greeksSnapshot } from "@neelkanth/core";
+import { carryOntoPremium, OPTION_TICK } from "@neelkanth/core";
 import type { Side } from "./settings.js";
 
 /** One option contract the book can buy. */
@@ -24,52 +24,46 @@ export interface PremiumPlan {
   t3: number;
 }
 
-const TICK = 0.05;
-const toTick = (price: number): number =>
-  Math.round(Math.round(price / TICK) * TICK * 100) / 100;
-
 /**
  * The index's stop and targets as premiums (design §6.1 step 6): each is
  * `P + Δ·d + ½Γ·d²`, d the index level less the spot, to the 0.05 tick.
  * Null when no IV can be read from the premium, a level falls under a tick,
  * or the levels are not in order — stop < entry < T1 < T2 < T3 — which a
  * far stop gives once the curve turns past |Δ|/Γ.
+ *
+ * `carryOntoPremium` in core, which the paper strategy's runner uses too
+ * (PLAN.md 14.48.5), so the PC run and the paper strategy carry a plan alike.
  */
 export function premiumPlan(
   contract: OptionContract,
   market: { spot: number; premium: number; at: number },
   index: { stop: number; t1: number; t2: number; t3: number },
 ): PremiumPlan | null {
-  const snap = greeksSnapshot(
+  const carried = carryOntoPremium(
     {
       optionType: contract.optionType,
       strike: contract.strike,
       expiry: contract.expiry,
     },
     market,
+    { stop: index.stop, target: index.t2, marks: [index.t1, index.t3] },
+    OPTION_TICK,
   );
-  if (snap === null) return null;
-  const at = (level: number): number => {
-    const d = level - market.spot;
-    return toTick(market.premium + snap.delta * d + 0.5 * snap.gamma * d * d);
+  if (carried === null) return null;
+  // Nearest first, so T1 then T3; and T2 between them, as before the move.
+  const [t1, t3] = carried.marks;
+  if (t1 === undefined || t3 === undefined) return null;
+  if (!(t1 < carried.target && carried.target < t3)) return null;
+  return {
+    iv: carried.iv,
+    delta: carried.delta,
+    gamma: carried.gamma,
+    entry: carried.entry,
+    stop: carried.stop,
+    t1,
+    t2: carried.target,
+    t3,
   };
-  const plan: PremiumPlan = {
-    iv: snap.iv,
-    delta: snap.delta,
-    gamma: snap.gamma,
-    entry: market.premium,
-    stop: at(index.stop),
-    t1: at(index.t1),
-    t2: at(index.t2),
-    t3: at(index.t3),
-  };
-  const ordered =
-    plan.stop >= TICK &&
-    plan.stop < plan.entry &&
-    plan.entry < plan.t1 &&
-    plan.t1 < plan.t2 &&
-    plan.t2 < plan.t3;
-  return ordered ? plan : null;
 }
 
 /** FYERS's weekly month codes: 1–9, then O, N, D. */

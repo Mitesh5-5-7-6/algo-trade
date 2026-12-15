@@ -54,11 +54,16 @@ export function riskGuardsReport(input: {
   todayLoss: number;
   /** Closed trades of the expectancy window, which covers this week. */
   closed: readonly ClosedTradeResult[];
+  /**
+   * The closed trades the guards count, when not all of them: a risk book's
+   * are the book's own (PLAN.md 14.48 D2). The expectancy reads every one.
+   */
+  guarded?: readonly ClosedTradeResult[];
   now: number;
 }): RiskGuardsReport {
   const { limits, capital, todayLoss, closed, now } = input;
   const guard = lossGuardLimits(limits);
-  const recent = recentLosses(closed, now);
+  const recent = recentLosses(input.guarded ?? closed, now);
   const lossRoom = Math.max(
     0,
     Math.min(

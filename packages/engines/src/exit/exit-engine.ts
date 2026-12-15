@@ -7,6 +7,8 @@ import {
   checkpointUnderlying,
   intervalMs,
   isReboundEntry,
+  parseHHMM,
+  startOfDayIST,
   type Position,
   type Signal,
 } from "@neelkanth/core";
@@ -187,14 +189,18 @@ export class ExitEngine {
   /**
    * Flatten everything still open at the intraday square-off (plan/13 §6).
    * Called from the session loop with the current time; a no-op before the
-   * configured minute.
+   * configured minute — the account's, or a strategy's own `squareOffAt`
+   * (PLAN.md 14.48).
    */
   async onSessionTick(now: number, squareOffTs: number): Promise<void> {
     try {
-      if (now < squareOffTs) return;
       const open = this.deps.ports.readOpenPositions();
+      const due = open.filter(
+        (p) => now >= this.squareOffTsFor(p.strategyId, now, squareOffTs),
+      );
+      if (due.length === 0) return;
       this.prune(open);
-      for (const position of open) {
+      for (const position of due) {
         if (!this.squaresOff(position.strategyId)) continue;
         if (!(await this.claim(position.positionId))) continue;
         await this.exit(position, "square_off", position.avgEntryPrice, now);
@@ -276,6 +282,18 @@ export class ExitEngine {
     );
   }
 
+  /** When this strategy squares off today: its own minute, else the account's. */
+  private squareOffTsFor(
+    strategyId: string,
+    now: number,
+    accountTs: number,
+  ): number {
+    const own = this.deps.ports.readExitRules(strategyId)?.squareOffAt;
+    return own === undefined
+      ? accountTs
+      : startOfDayIST(now) + parseHHMM(own) * MINUTE_MS;
+  }
+
   /**
    * Whether the position has been held past its configured limit (D2).
    *
@@ -345,6 +363,9 @@ export class ExitEngine {
     position: Position,
     candle: EventPayload<"CANDLE_CLOSED">,
   ): Promise<{ trigger: "checkpoint" | "early_stop"; note: string } | null> {
+    // A strategy may decline them (14.48: the virtual book's T2-or-stop rule).
+    if (this.deps.ports.readExitRules(position.strategyId)?.checkpoints === false)
+      return null;
     const table = this.deps.ports.readCheckpointOdds?.() ?? null;
     if (table === null) return null;
     const where = checkpointUnderlying(position);

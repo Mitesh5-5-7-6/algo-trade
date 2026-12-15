@@ -65,6 +65,7 @@ import {
   researchEventsClient,
   researchOddsClient,
 } from "./signals/research-odds-client.js";
+import { setupOddsReader } from "./virtual-book/live-odds.js";
 import { createMorningStart } from "./broker/morning-start.js";
 import {
   fyersTokenExpiry,
@@ -379,6 +380,17 @@ export async function bootstrap(
             url: config.RESEARCH_API_URL,
             token: config.RESEARCH_API_TOKEN,
           }),
+          // The virtual book's odds at each candle (PLAN.md 14.48): a client
+          // of its own, so a card's wait and the book's never share retries.
+          // Its budget sits inside the runner's 30 s bound, so a refusal
+          // reaches the record as itself ("answered 429"), not as a timeout.
+          readSetupOdds: setupOddsReader(
+            researchOddsClient({
+              url: config.RESEARCH_API_URL,
+              token: config.RESEARCH_API_TOKEN,
+              timeoutMs: 25_000,
+            }),
+          ),
           // The three-part target's odds table (14.17), once a day.
           fetchCheckpointOdds: researchCheckpointOddsClient({
             url: config.RESEARCH_API_URL,

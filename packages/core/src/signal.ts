@@ -13,6 +13,8 @@ import {
   TimestampSchema,
 } from "./primitives.js";
 import { SessionPhaseSchema } from "./market.js";
+import { SetupOddsAnswerSchema } from "./setup-odds.js";
+import { PremiumLevelsSchema } from "./premium-levels.js";
 
 /** BUY / SELL / HOLD — a strategy's verdict (plan/15 §2). */
 export const SignalSideSchema = z.enum(["BUY", "SELL", "HOLD"]);
@@ -29,6 +31,13 @@ export const ContextSnapshotSchema = z.object({
   session: SessionPhaseSchema,
   /** Clamped AI sentiment the context carried; 0 = neutral/absent (plan/20 §4). */
   sentiment: z.number().min(-1).max(1),
+  /**
+   * The Time Machine's answers the decision stood on, keyed by plan
+   * (PLAN.md 14.48). Kept so a replay decides from these rather than asking
+   * the research service again, and a day can be compared with the PC run's
+   * on the same odds. Absent for every strategy that does not ask.
+   */
+  setupOdds: z.record(z.string(), SetupOddsAnswerSchema).optional(),
 });
 export type ContextSnapshot = z.infer<typeof ContextSnapshotSchema>;
 
@@ -65,6 +74,32 @@ export const StrategyVerdictSchema = z.object({
    * flat it is a no-op, recorded as a HOLD — never an entry.
    */
   exit: z.boolean().optional(),
+  /**
+   * The stop and target as levels of the ANALYSED series (PLAN.md 14.48,
+   * design D5), for a derivative strategy whose plan is set on the index.
+   *
+   * Neither a premium nor a fraction of one: the runner carries them onto the
+   * contract by its Greeks at the price it trades, where the premium is first
+   * known — `P + Δ·d + ½Γ·d²` for the index's move d — and refuses the trade
+   * when they cannot be carried.
+   */
+  underlyingLevels: z
+    .object({
+      stop: PriceSchema,
+      target: PriceSchema,
+      /**
+       * The plan's other levels (the virtual book's T1 and T3): carried and
+       * recorded, never exited at. The trade is refused when one does not
+       * carry in order, as the PC run refuses it.
+       */
+      marks: z.array(PriceSchema).optional(),
+    })
+    .optional(),
+  /**
+   * What every check of the decision saw, JSON-safe, kept on the signal
+   * (PLAN.md 14.48 D3: "the rule that bought, and every check's value").
+   */
+  detail: z.record(z.string(), z.unknown()).optional(),
   /** Mandatory human-readable justification (plan/15 §2). */
   reason: z.string().min(1),
 });
@@ -130,6 +165,14 @@ export const SignalSchema = z.object({
   stopLoss: PriceSchema.optional(),
   target: PriceSchema.optional(),
   reason: z.string().min(1),
+  /** The verdict's `detail`, copied: every check the decision saw (14.48). */
+  detail: z.record(z.string(), z.unknown()).optional(),
+  /**
+   * The verdict's `underlyingLevels` as the contract's premiums, with the
+   * Greeks they were carried by (14.48 D5). `stopLoss` and `target` above are
+   * these levels' stop and target.
+   */
+  premiumLevels: PremiumLevelsSchema.optional(),
   contextSnapshot: ContextSnapshotSchema,
   /**
    * The bar this decision was made on (design §2, drift 1).

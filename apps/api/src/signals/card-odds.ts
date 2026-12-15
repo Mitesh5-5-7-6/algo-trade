@@ -26,6 +26,11 @@ export interface OddsBody {
   time: string;
   rule?: { type: string; params: Record<string, unknown> };
   indexSymbols: string[];
+  /** The resampling and capital; the service's defaults when absent. */
+  replays?: number;
+  seed?: number;
+  window?: number;
+  capital?: number;
   save: false;
 }
 
