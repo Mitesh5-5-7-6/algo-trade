@@ -324,3 +324,51 @@ describe("virtual-book.mts refuses a database it must not touch (17.11)", () => 
     }
   });
 });
+
+/** Task 17.19: predictions read the research dataset, and no other. */
+describe("predict.mts refuses a database it must not touch (17.19)", () => {
+  it("refuses one named by --db, before connecting", () => {
+    const r = run(
+      "predict.mts",
+      ["walk-forward", "--db=neelkanth_paper"],
+      NOWHERE("neelkanth_research"),
+    );
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(REFUSED("neelkanth_paper"));
+  });
+
+  it("refuses the one MONGO_URI names when --db is absent, on every command", () => {
+    for (const db of ["neelkanth", "neelkanth_live", "neelkanth_paper"])
+      for (const command of ["walk-forward", "day"]) {
+        const r = run("predict.mts", [command], NOWHERE(db));
+        expect(r.status).toBe(1);
+        expect(r.stderr).toMatch(REFUSED(db));
+      }
+  }, 60_000);
+
+  it("refuses a command or a day it cannot answer, before connecting", () => {
+    for (const [args, why] of [
+      [[], /the command is walk-forward or day; got ""/],
+      [["trade"], /the command is walk-forward or day; got "trade"/],
+      [["day"], /--date is an IST date, YYYY-MM-DD; got "nothing"/],
+      [["day", "--date=2026-02-30"], /got "2026-02-30"/],
+      [["day", "--date=2099-01-01"], /2099-01-01 has not happened yet/],
+    ] as const) {
+      const r = run("predict.mts", [...args], NOWHERE("neelkanth_research"));
+      expect(r.status).toBe(1);
+      expect(r.stderr).toMatch(why);
+    }
+  }, 60_000);
+
+  it("lets the research and scratch databases through", () => {
+    for (const db of ["neelkanth_research", "neelkanth_it_predict"]) {
+      const r = run(
+        "predict.mts",
+        ["walk-forward", `--db=${db}`],
+        NOWHERE("neelkanth"),
+      );
+      expect(r.status).not.toBe(0);
+      expect(r.stderr).not.toMatch(/refusing/);
+    }
+  }, 30_000);
+});
