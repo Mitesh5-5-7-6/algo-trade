@@ -15,7 +15,6 @@ import {
   type Probabilities,
 } from "./model.js";
 import {
-  HORIZONS,
   moveAfter,
   tradedBars,
   type GradedMove,
@@ -23,10 +22,12 @@ import {
 } from "./outcome.js";
 import type { Verdict } from "./score.js";
 import {
-  hashOfCandles,
+  outcomesFor,
+  standingBefore,
   trainModel,
   walkFolds,
-  type WalkReport,
+  type SealedWalk,
+  type Standing,
 } from "./walk.js";
 
 /** One feature's push on the odds of UP against DOWN. */
@@ -93,16 +94,12 @@ export interface DayPredictions {
   manifest: {
     symbol: string;
     date: string;
-    versions: WalkReport["manifest"]["versions"];
-    config: WalkReport["manifest"]["config"];
+    versions: SealedWalk["manifest"]["versions"];
+    config: SealedWalk["manifest"]["config"];
     trainedOn: { from: string; to: string };
-    /** The walk over the sessions before the day, which decides what shows. */
+    /** The walk whose months before this one decide what shows. */
     judgedBy: string;
-    verdicts: {
-      horizon: Horizon;
-      probabilities: Verdict;
-      direction: Verdict;
-    }[];
+    verdicts: Standing[];
     quality: DataQuality;
   };
   rows: CandlePrediction[];
@@ -169,39 +166,40 @@ function evidenceOf(
 }
 
 /**
- * One day's candles, each predicted from the bars up to it by models trained
- * on the sessions before the day. What may be shown was decided by the walk
- * over those same sessions: a day never helps to judge itself.
+ * One day's candles, each predicted from the bars up to it by its month's
+ * models: trained on the whole months before it, as the walk predicts it
+ * (17.20 D1). What may be shown was decided on those months too: a day never
+ * helps to judge itself.
  */
 export function predictDay(request: {
   date: string;
   /** Sessions before `date` only. */
   pool: SessionPool;
-  /** The walk over `pool`, graded. */
-  report: WalkReport;
+  /** The walk over `pool`, through `date`: the day's month comes last. */
+  walk: SealedWalk;
   /** The day's closed bars. */
   day: readonly Candle[];
 }): DayPredictions {
-  const { date, pool, report, day } = request;
+  const { date, pool, walk, day } = request;
   const last = pool.sessions.at(-1);
   const opening = last?.bars[0];
   const second = last?.bars[1];
-  const from = walkFolds(pool)[0]?.train.fromDate;
+  const train = walkFolds(pool, date).at(-1)?.train;
   if (
     last === undefined ||
     opening === undefined ||
     second === undefined ||
-    from === undefined
+    train === undefined
   )
     throw new Error(`the sessions before ${date} are too few to train on`);
   if (last.date >= date)
     throw new Error(
       `the pool holds ${last.date}, not only days before ${date}`,
     );
-  if (report.manifest.candles !== hashOfCandles(pool))
-    throw new Error(
-      `the walk judged other candles (to ${report.manifest.sessions.to}) than those before ${date}`,
-    );
+  const { folds } = walk.manifest;
+  if (folds.at(-1)?.train.toDate !== train.toDate)
+    throw new Error(`the walk does not reach the month of ${date}`);
+  const standing = standingBefore(walk, outcomesFor(walk, pool), folds.length);
 
   const bell = istDayStart(date) + (opening.ts - istDayStart(last.date));
   const step = second.ts - opening.ts;
@@ -213,19 +211,17 @@ export function predictDay(request: {
   const before = features.slice(0, -1);
   const rows = features.at(-1)?.rows ?? [];
 
-  const models = HORIZONS.map((horizon) => {
-    const verdict = report.judged.find((j) => j.horizon === horizon);
-    if (verdict === undefined)
-      throw new Error(
-        `the walk did not judge ${String(horizon)} candles ahead`,
-      );
-    return {
-      horizon,
-      probabilities: verdict.probabilities,
-      direction: verdict.direction,
-      model: trainModel(pool, before, "ALL", horizon, from, last.date),
-    };
-  });
+  const models = standing.map((s) => ({
+    ...s,
+    model: trainModel(
+      pool,
+      before,
+      "ALL",
+      s.horizon,
+      train.fromDate,
+      train.toDate,
+    ),
+  }));
 
   const predictions = rows.flatMap((row): CandlePrediction[] => {
     const bar = row === null ? undefined : bars[row.bar];
@@ -260,17 +256,13 @@ export function predictDay(request: {
 
   const body = {
     manifest: {
-      symbol: report.manifest.symbol,
+      symbol: walk.manifest.symbol,
       date,
-      versions: report.manifest.versions,
-      config: report.manifest.config,
-      trainedOn: { from, to: last.date },
-      judgedBy: report.sealed,
-      verdicts: models.map(({ horizon, probabilities, direction }) => ({
-        horizon,
-        probabilities,
-        direction,
-      })),
+      versions: walk.manifest.versions,
+      config: walk.manifest.config,
+      trainedOn: { from: train.fromDate, to: train.toDate },
+      judgedBy: walk.fingerprint,
+      verdicts: standing,
       quality: {
         candles:
           gap !== -1

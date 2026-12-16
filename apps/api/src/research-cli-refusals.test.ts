@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
 /**
  * Task 19.3 (design §8 D3): the replay and validation CLIs refuse any
@@ -17,6 +17,15 @@ const script = (name: string) =>
 /** Nothing listens on port 1; a connection fails after 500 ms. */
 const NOWHERE = (db: string) =>
   `mongodb://127.0.0.1:1/${db}?serverSelectionTimeoutMS=500`;
+
+// Each run blocks this thread. Without a turn of the event loop in between,
+// vitest hears nothing for the whole file and gives up on it after a minute.
+beforeEach(
+  () =>
+    new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    }),
+);
 
 function run(cli: string, args: string[], mongoUri: string) {
   const result = spawnSync(process.execPath, [script(cli), ...args], {
@@ -282,7 +291,14 @@ describe("virtual-book.mts refuses a database it must not touch (17.11)", () => 
 
   it("refuses the one MONGO_URI names when --db is absent, on every command", () => {
     for (const db of ["neelkanth", "neelkanth_live", "neelkanth_paper"])
-      for (const command of ["day", "live", "report", "status", "compare", "signals"]) {
+      for (const command of [
+        "day",
+        "live",
+        "report",
+        "status",
+        "compare",
+        "signals",
+      ]) {
         const r = run("virtual-book.mts", [command], NOWHERE(db));
         expect(r.status).toBe(1);
         expect(r.stderr).toMatch(BOOK_REFUSED(db));
@@ -318,7 +334,11 @@ describe("virtual-book.mts refuses a database it must not touch (17.11)", () => 
     for (const db of ["neelkanth_research", "neelkanth_it_book"]) {
       // No --date: past the guard it fails on the missing argument, before
       // connecting, but never with a refusal.
-      const r = run("virtual-book.mts", ["day", `--db=${db}`], NOWHERE("neelkanth"));
+      const r = run(
+        "virtual-book.mts",
+        ["day", `--db=${db}`],
+        NOWHERE("neelkanth"),
+      );
       expect(r.status).not.toBe(0);
       expect(r.stderr).not.toMatch(/refusing/);
     }
@@ -339,7 +359,7 @@ describe("predict.mts refuses a database it must not touch (17.19)", () => {
 
   it("refuses the one MONGO_URI names when --db is absent, on every command", () => {
     for (const db of ["neelkanth", "neelkanth_live", "neelkanth_paper"])
-      for (const command of ["walk-forward", "day"]) {
+      for (const command of ["walk-forward", "day", "record"]) {
         const r = run("predict.mts", [command], NOWHERE(db));
         expect(r.status).toBe(1);
         expect(r.stderr).toMatch(REFUSED(db));
@@ -348,8 +368,8 @@ describe("predict.mts refuses a database it must not touch (17.19)", () => {
 
   it("refuses a command or a day it cannot answer, before connecting", () => {
     for (const [args, why] of [
-      [[], /the command is walk-forward or day; got ""/],
-      [["trade"], /the command is walk-forward or day; got "trade"/],
+      [[], /the command is walk-forward, day or record; got ""/],
+      [["trade"], /the command is walk-forward, day or record; got "trade"/],
       [["day"], /--date is an IST date, YYYY-MM-DD; got "nothing"/],
       [["day", "--date=2026-02-30"], /got "2026-02-30"/],
       [["day", "--date=2099-01-01"], /2099-01-01 has not happened yet/],

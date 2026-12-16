@@ -35,3 +35,4 @@ export * from "./chart-pattern-verdicts.js";
 export * from "./loss-guards.js";
 export * from "./straddle-regime.js";
 export * from "./chart-verdicts.js";
+export * from "./candle-prediction.js";

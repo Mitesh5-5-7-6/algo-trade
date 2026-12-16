@@ -1080,6 +1080,10 @@ table.data.odds-table td:first-child {
   cursor: pointer;
   border: 1px solid var(--border);
 }
+/* A button's own colour is black: unreadable on this page when off. */
+.chart-toggles .chip-muted {
+  color: var(--text-secondary);
+}
 .chart-swatch {
   display: inline-block;
   width: 10px;
@@ -1090,6 +1094,31 @@ table.data.odds-table td:first-child {
 }
 .chart-legend-group + .chart-legend-group {
   margin-top: 10px;
+}
+
+/* Predicted candles and their count (PLAN.md 17.20) */
+.prediction-pointed {
+  /* Two lines kept, so the page does not jump as candles are pointed at. */
+  min-height: 3em;
+  margin: 0 0 8px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.prediction-days {
+  max-height: 320px;
+  overflow-y: auto;
+}
+.prediction-days tr[aria-current="true"] {
+  background: var(--bg-raised);
+}
+.prediction-day {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 /* The pre-market check above the cards (PLAN.md 20.11) */

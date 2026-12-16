@@ -163,6 +163,36 @@ describe("the relay to the research service (17.8)", () => {
     });
   });
 
+  it("relays the predicted candles with their query (17.20)", async () => {
+    const { app, seen } = server((call) =>
+      json(200, { path: new URL(call.url).pathname }),
+    );
+    for (const path of [
+      "/predictions?symbol=NSE%3ANIFTY50-INDEX",
+      "/predictions/day?symbol=NSE%3ANIFTY50-INDEX&date=2026-12-15",
+    ])
+      expect(
+        (
+          await app.inject({
+            method: "GET",
+            url: `/research${path}`,
+            headers: { cookie: "session=operator-secret" },
+          })
+        ).statusCode,
+      ).toBe(200);
+    expect(seen.map((s) => [s.method, s.url])).toEqual([
+      [
+        "GET",
+        "https://research.example.com/predictions?symbol=NSE%3ANIFTY50-INDEX",
+      ],
+      [
+        "GET",
+        "https://research.example.com/predictions/day?symbol=NSE%3ANIFTY50-INDEX&date=2026-12-15",
+      ],
+    ]);
+    expect(seen[0]?.headers).not.toHaveProperty("cookie");
+  });
+
   it("passes a refused plan back as the operator's to fix", async () => {
     const refusal = {
       error: {

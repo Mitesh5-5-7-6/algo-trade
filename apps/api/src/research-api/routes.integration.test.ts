@@ -23,6 +23,11 @@ import {
   futureRow,
 } from "../scanner/test-support.js";
 import { buildUniverse } from "../scanner/universe.js";
+import {
+  keepDays,
+  RECORD_VERSION,
+  type RecordedDay,
+} from "../prediction/record.js";
 import { registerResearchRoutes } from "./routes.js";
 
 /**
@@ -649,5 +654,80 @@ describe("the research service's day context and headlines (operator decision 20
     expect(list).toHaveLength(50); // the default limit, as before
     expect(list[0]?.newsId).toBe("p59");
     expect(list[0]).not.toHaveProperty("categories");
+  });
+});
+
+describe("the research service's predicted candles (17.20)", () => {
+  const ask = (url: string, headers: Record<string, string> = AUTH) =>
+    app.inject({ method: "GET", url, headers });
+  const SYMBOL = encodeURIComponent(ORB_DAY_SYMBOL);
+
+  it("answers no one without the shared secret", async () => {
+    for (const path of ["/predictions", "/predictions/day"])
+      expect((await ask(`${path}?symbol=${SYMBOL}`, {})).statusCode).toBe(401);
+  });
+
+  it("gives the kept days and one day's candles, and fits nothing", async () => {
+    const tally = { predicted: 1, right: 1, wrong: 0, flat: 0, notGraded: 0 };
+    const day: RecordedDay = {
+      manifest: {
+        symbol: ORB_DAY_SYMBOL,
+        date: "2026-03-05",
+        version: RECORD_VERSION,
+        learnedTo: "2026-02-28",
+        sealed: "b".repeat(64),
+      },
+      result: {
+        standings: [{ horizon: 1, proven: false, why: "unproven", tally }],
+        candles: [
+          [
+            {
+              madeTs: 1,
+              ts: 2,
+              side: "UP",
+              from: 1,
+              to: 2,
+              chance: null,
+              result: "RIGHT",
+              points: 1,
+              up: 0.4321,
+              down: 0.3,
+            },
+          ],
+        ],
+      },
+      fingerprint: "a".repeat(64),
+    };
+    await keepDays(connection.db, [day], 1);
+
+    const report = await ask(`/predictions?symbol=${SYMBOL}`);
+    expect(report.statusCode).toBe(200);
+    expect(report.json()).toMatchObject({
+      symbol: ORB_DAY_SYMBOL,
+      days: [{ date: "2026-03-05", horizons: [{ horizon: 1, tally }] }],
+      totals: [{ horizon: 1, proven: false, tally, coin: 0.5 }],
+    });
+    const one = await ask(`/predictions/day?symbol=${SYMBOL}&date=2026-03-05`);
+    expect(one.statusCode).toBe(200);
+    expect(one.json<{ bars: unknown[] }>().bars).toHaveLength(75);
+    // The model's own number for an unproven side stays here.
+    expect(one.body + report.body).not.toContain("0.4321");
+  });
+
+  it("says which day is not kept, and refuses a question it does not know", async () => {
+    const missing = await ask(
+      `/predictions/day?symbol=${SYMBOL}&date=2026-03-04`,
+    );
+    expect(missing.statusCode).toBe(404);
+    expect(missing.json<{ error: { message: string } }>().error.message).toBe(
+      "no predictions are kept for 2026-03-04",
+    );
+    for (const url of [
+      "/predictions",
+      `/predictions?symbol=${SYMBOL}&horizon=1`,
+      `/predictions/day?symbol=${SYMBOL}`,
+      `/predictions/day?symbol=${SYMBOL}&date=yesterday`,
+    ])
+      expect((await ask(url)).statusCode, url).toBe(400);
   });
 });

@@ -15,7 +15,11 @@ import {
 import { dayContextFor } from "./news/day-context.js";
 import { marketView } from "./news/market-view.js";
 import { readWindowStart } from "./news/morning-read.js";
-import { UnauthorizedError, ValidationError } from "../errors.js";
+import {
+  NotFoundError,
+  UnauthorizedError,
+  ValidationError,
+} from "../errors.js";
 import { OddsRefusal } from "../odds/refusal.js";
 import {
   loadCandlesBefore,
@@ -24,6 +28,7 @@ import {
 } from "../odds/store.js";
 import { buildCheckpointOdds } from "../odds/checkpoint-odds.js";
 import type { CheckpointOddsTable } from "@neelkanth/core";
+import { predictionDay, predictionReport } from "../prediction/record.js";
 
 /** History the three-part target's odds are built from (PLAN.md 14.17). */
 const CHECKPOINT_DAYS = 180;
@@ -105,6 +110,12 @@ const DayContextQuery = z
     date: z.string().regex(DATE_KEY, "an IST date, YYYY-MM-DD").optional(),
   })
   .strict();
+
+/** `GET /predictions?symbol=` and `GET /predictions/day?symbol=&date=` (17.20). */
+const PredictionsQuery = z.object({ symbol: z.string().min(1) }).strict();
+const PredictionDayQuery = PredictionsQuery.extend({
+  date: z.string().regex(DATE_KEY, "an IST date, YYYY-MM-DD"),
+}).strict();
 
 /** An IST date, or an instant in epoch ms. */
 const DateOrInstant = z.union([
@@ -335,6 +346,22 @@ export function registerResearchRoutes(
       ...(to === undefined ? {} : { to }),
       limit: query.limit ?? 50,
     });
+  });
+
+  // Finished days' predicted candles (PLAN.md 17.20), as kept by
+  // `predict.mts record`: read only, and no model is fitted here.
+  app.get("/predictions", (request) =>
+    predictionReport(deps.db, parse(PredictionsQuery, request.query).symbol),
+  );
+  app.get("/predictions/day", async (request) => {
+    const { symbol, date } = parse(PredictionDayQuery, request.query);
+    const day = await predictionDay(deps.db, symbol, date);
+    if (day === null)
+      throw new NotFoundError(`no predictions are kept for ${date}`, {
+        symbol,
+        date,
+      });
+    return day;
   });
 
   app.post("/scan", async (request) => {

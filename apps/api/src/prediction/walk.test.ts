@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Candle } from "@neelkanth/core";
 import { buildPool, type SessionPool } from "../odds/pool.js";
 import { gradeDay, predictDay, shownFor } from "./day.js";
@@ -18,6 +18,10 @@ import {
 const SLOW = 240_000;
 /** Lets the runner be heard between two long calculations. */
 const breathe = () => new Promise((done) => setImmediate(done));
+// Between tests too: vitest gives up on a file that is silent for a minute.
+beforeEach(async () => {
+  await breathe();
+});
 const symbol = TEST_SYMBOL;
 const only = { symbol, arms: ["ALL"] } as const;
 
@@ -136,6 +140,27 @@ describe("the folds (17.19 D4)", () => {
         test: { fromDate: "2026-05-01", toDate: "2026-05-31" },
       },
     ]);
+  });
+
+  it("reach the month of a day being predicted, whole or not (17.20 D1)", () => {
+    const pool = marketPool({
+      seed: 1,
+      fromDate: "2025-12-15",
+      toDate: "2026-05-29",
+    });
+    const last = (through?: string) => walkFolds(pool, through).at(-1);
+    // May ends on a Sunday, so by its sessions alone it is not whole yet.
+    expect(last()?.test.fromDate).toBe("2026-04-01");
+    const may = {
+      train: { fromDate: "2026-01-01", toDate: "2026-04-30" },
+      test: { fromDate: "2026-05-01", toDate: "2026-05-31" },
+    };
+    expect(last("2026-05-04")).toEqual(may);
+    expect(last("2026-05-31")).toEqual(may);
+    expect(last("2026-06-01")).toEqual({
+      train: { fromDate: "2026-01-01", toDate: "2026-05-31" },
+      test: { fromDate: "2026-06-01", toDate: "2026-06-30" },
+    });
   });
 
   it("refuses a pool with no month to predict", () => {
@@ -266,15 +291,20 @@ describe("a market with nothing to find (17.19 D7)", () => {
 describe("a market with something to find", () => {
   let pool: SessionPool;
   let report: WalkReport;
+  let walk: SealedWalk;
+  const date = "2026-07-01";
   const market = {
     seed: 2,
     fromDate: "2026-01-01",
     toDate: "2026-06-30",
     momentum: 0.25,
   };
-  beforeAll(() => {
+  beforeAll(async () => {
     pool = marketPool(market);
     report = gradeWalk(predictWalk(pool, only), pool);
+    await breathe();
+    // To the day after the pool ends: July, still running, comes last.
+    walk = predictWalk(pool, { ...only, through: date });
   }, SLOW);
 
   it("is found, and its percentages are true", () => {
@@ -293,16 +323,15 @@ describe("a market with something to find", () => {
   it(
     "shows a day's percentages, each made from the candles up to it",
     async () => {
-      const date = "2026-07-01";
       const day = marketCandles({
         ...market,
         seed: 99,
         fromDate: date,
         toDate: date,
       });
-      const whole = predictDay({ date, pool, report, day });
+      const whole = predictDay({ date, pool, walk, day });
       await breathe();
-      const early = predictDay({ date, pool, report, day: day.slice(0, 20) });
+      const early = predictDay({ date, pool, walk, day: day.slice(0, 20) });
 
       expect(whole.rows).toHaveLength(75);
       expect(early.rows).toHaveLength(20);
@@ -356,12 +385,11 @@ describe("a market with something to find", () => {
   it(
     "leaves out the candles after a missing one, and refuses another walk's word",
     () => {
-      const date = "2026-07-01";
       const day = marketCandles({ ...market, fromDate: date, toDate: date });
       const gapped = predictDay({
         date,
         pool,
-        report,
+        walk,
         day: day.filter((_, i) => i !== 10),
       });
       expect(gapped.manifest.quality).toMatchObject({
@@ -375,15 +403,19 @@ describe("a market with something to find", () => {
           date,
           pool,
           day,
-          report: {
-            ...report,
-            manifest: { ...report.manifest, candles: "other" },
+          walk: {
+            ...walk,
+            manifest: { ...walk.manifest, candles: "other" },
           },
         }),
-      ).toThrow(/the walk judged other candles/);
-      expect(() =>
-        predictDay({ date: "2026-06-30", pool, report, day }),
-      ).toThrow(/not only days before 2026-06-30/);
+      ).toThrow(/not the ones that were sealed/);
+      // A walk that stops at June says nothing of how a July day is made.
+      expect(() => predictDay({ date: "2026-08-03", pool, walk, day })).toThrow(
+        /the walk does not reach the month of 2026-08-03/,
+      );
+      expect(() => predictDay({ date: "2026-06-30", pool, walk, day })).toThrow(
+        /not only days before 2026-06-30/,
+      );
     },
     SLOW,
   );

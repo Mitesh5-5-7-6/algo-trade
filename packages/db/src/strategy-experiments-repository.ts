@@ -17,7 +17,8 @@ export const StrategyExperimentDocSchema = z.object({
    * its test (Phase 7 D3). HYPOTHESIS_TEST — that claim tested, once (D4).
    * SETUP_ODDS — one plan's odds, by resampling and by its rule's history
    * (Phase 17 D7). SCAN — a pre-open scan of the F&O universe on daily bars
-   * (Phase 18 D8).
+   * (Phase 18 D8). CANDLE_PREDICTIONS — one finished day's candle
+   * predictions and what happened to each (17.20 D6).
    */
   kind: z.enum([
     "COUNTERFACTUAL",
@@ -25,6 +26,7 @@ export const StrategyExperimentDocSchema = z.object({
     "HYPOTHESIS_TEST",
     "SETUP_ODDS",
     "SCAN",
+    "CANDLE_PREDICTIONS",
   ]),
   createdAt: z.number().int().nonnegative(),
   fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
@@ -67,6 +69,21 @@ export class StrategyExperimentsRepository {
     const docs = await this.collection
       .find({ kind }, { projection: { _id: 0 } })
       .sort({ createdAt: 1, experimentId: 1 })
+      .toArray();
+    return docs.map((doc) => StrategyExperimentDocSchema.parse(doc));
+  }
+
+  /**
+   * Every experiment of one kind without one field of its result, by id: the
+   * summaries of many runs whose detail is megabytes together.
+   */
+  async listWithout(
+    kind: StrategyExperimentDoc["kind"],
+    field: string,
+  ): Promise<StrategyExperimentDoc[]> {
+    const docs = await this.collection
+      .find({ kind }, { projection: { _id: 0, [`result.${field}`]: 0 } })
+      .sort({ experimentId: 1 })
       .toArray();
     return docs.map((doc) => StrategyExperimentDocSchema.parse(doc));
   }
