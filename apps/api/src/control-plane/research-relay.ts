@@ -151,6 +151,17 @@ export function registerResearchRelay(
     return reply.status(status).send(payload);
   });
 
+  // Finished days' predicted candles (PLAN.md 17.20).
+  for (const path of ["/predictions", "/predictions/day"])
+    app.get(`/research${path}`, async (request, reply) => {
+      const { status, payload } = await relay(
+        "GET",
+        `${path}${query(request.url)}`,
+        undefined,
+      );
+      return reply.status(status).send(payload);
+    });
+
   app.get("/research/news", async (request, reply) => {
     const { status, payload } = await relay(
       "GET",

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Socket } from "socket.io-client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { LiveChart, type TradeLevel } from "@/components/live-chart";
+import { PredictionPanel } from "@/components/prediction-panel";
 import { StraddlePanel } from "@/components/straddle-panel";
 import { api, ApiError } from "@/lib/api-client";
 import {
@@ -121,6 +122,7 @@ export default function ChartsPage() {
         socket={socket}
         on={on}
       />
+      <PredictionPanel />
       <StraddlePanel underlying="NIFTY" title="NIFTY 50" />
       <StraddlePanel underlying="BANKNIFTY" title="BANK NIFTY" />
       {option === null ? (

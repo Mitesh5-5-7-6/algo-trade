@@ -6,6 +6,8 @@ import type {
   MarketNewsView,
   Order,
   Position,
+  PredictionDay,
+  PredictionReport,
   PreMarketCheck,
   StraddleDay,
   StrategyConfig,
@@ -359,4 +361,14 @@ export const api = {
     ),
   /** The News page's market-moving view of the headlines since the last close. */
   marketNews: () => apiFetch<MarketNewsView>("/research/news?view=market"),
+  /** Every finished day's predicted candles, counted (PLAN.md 17.20). */
+  predictions: (symbol: string) =>
+    apiFetch<PredictionReport>(
+      `/research/predictions?symbol=${encodeURIComponent(symbol)}`,
+    ),
+  /** One of those days, candle by candle. */
+  predictionDay: (symbol: string, date: string) =>
+    apiFetch<PredictionDay>(
+      `/research/predictions/day?symbol=${encodeURIComponent(symbol)}&date=${encodeURIComponent(date)}`,
+    ),
 };

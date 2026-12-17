@@ -76,6 +76,9 @@ predicted, then a step of a month. Training always starts at the first month, si
 nothing is selected and more sessions only steady the estimate. No outcome crosses
 a session, so none crosses the boundary between training and test.
 
+A day asked for by itself uses its month's models too
+([17.20 D1](2026-12-16-prediction-chart-design.md)), so a candle has one prediction.
+
 ### D5. Blind
 
 1. `predictWalk` returns every prediction, with a fingerprint, and no outcome.

@@ -5,18 +5,23 @@
  *
  *   node --env-file=../../.env.local scripts/predict.mts walk-forward
  *   node --env-file=../../.env.local scripts/predict.mts day --date=2026-12-15
+ *   node --env-file=../../.env.local scripts/predict.mts record [--dry-run]
  *
- *     [--symbol=NSE:NIFTY50-INDEX] [--before=YYYY-MM-DD]  (walk-forward only)
+ *     [--symbol=NSE:NIFTY50-INDEX] [--before=YYYY-MM-DD]  (not for day)
  *     [--out=DIR] [--db=neelkanth_research] [--dns=1.1.1.1] [--json]
  *
  * `walk-forward` predicts every month after the first three from the months
  * before it, seals the predictions in a file, reads them back, and only then
- * grades them. `day` does that for the sessions before the day, and shows for
+ * grades them. `day` does that for the months before the day's, and shows for
  * each of the day's candles what that judgement allows: a percentage only
- * where percentages have been shown to be true.
+ * where percentages have been shown to be true. `record` keeps every finished
+ * day's predictions and what happened, for the Charts page (17.20): run it
+ * once the day's candles are stored. A day already kept is never changed.
  *
- * Reads `candles` and writes to no database. Any but the research one or a
- * scratch one is refused before anything connects: `refusing "<name>": …`.
+ * Reads `candles`. Only `record` writes to the database, and only to
+ * `strategy_experiments`; `--dry-run` keeps nothing. Any database but the
+ * research one or a scratch one is refused before anything connects:
+ * `refusing "<name>": …`.
  * Predictions and reports go to --out, logs/predictions at the repo's root by
  * default, which git ignores. Each file is named by its fingerprint, so a
  * prediction once kept is never overwritten by a later one.
@@ -67,19 +72,26 @@ const client = new MongoClient(uri);
 const db = client.db(args.get("db"));
 if (!RESEARCH.test(db.databaseName))
   throw new Error(
-    `refusing "${db.databaseName}": predictions read only neelkanth_research or a scratch neelkanth_it_*/neelkanth_ci_* database`,
+    `refusing "${db.databaseName}": predictions use only neelkanth_research or a scratch neelkanth_it_*/neelkanth_ci_* database`,
   );
-if (command !== "walk-forward" && command !== "day")
-  throw new Error(`the command is walk-forward or day; got "${command}"`);
+if (command !== "walk-forward" && command !== "day" && command !== "record")
+  throw new Error(
+    `the command is walk-forward, day or record; got "${command}"`,
+  );
 const today = istDateKey(Date.now());
-const date = command === "day" ? isoDate("date") : isoDate("before", today);
-if (date > today) throw new Error(`${date} has not happened yet`);
+const tomorrow = istDateKey(istDayStart(today) + 86_400_000);
+// A day's record waits only for its close, so today's counts once it is over.
+const latest = command === "record" ? tomorrow : today;
+const date = command === "day" ? isoDate("date") : isoDate("before", latest);
+if (date > latest) throw new Error(`${date} has not happened yet`);
 
 const { buildPool } = await import("../dist/odds/pool.js");
 const { closedBars } = await import("../dist/odds/blind-walk.js");
 const { loadCandlesBefore } = await import("../dist/odds/store.js");
 const { predictWalk, gradeWalk } = await import("../dist/prediction/walk.js");
 const { predictDay, gradeDay } = await import("../dist/prediction/day.js");
+const { recordDays, keepDays, predictionReport } =
+  await import("../dist/prediction/record.js");
 type WalkReport = ReturnType<typeof gradeWalk>;
 type JudgedScore = WalkReport["judged"][number];
 type SealedWalk = ReturnType<typeof predictWalk>;
@@ -201,24 +213,80 @@ function print(report: WalkReport): void {
 
 await client.connect();
 try {
-  line("database", `${db.databaseName} (reads only)`);
-  const candles = await loadCandlesBefore(db, [symbol], "5m", date);
+  const dryRun = args.get("dry-run") === "true";
+  const writes = command === "record" && !dryRun;
+  line("database", `${db.databaseName}${writes ? "" : " (reads only)"}`);
+  const stored = await loadCandlesBefore(db, [symbol], "5m", date);
+  // Today's last bar may have been stored while it was still forming.
+  const from = istDayStart(today);
+  const candles = [
+    ...stored.filter((b) => b.ts < from),
+    ...closedBars(
+      stored.filter((b) => b.ts >= from),
+      Date.now(),
+    ).closed,
+  ];
   const pool = buildPool(candles, { planDate: date });
   if (pool.sessions.length === 0)
     throw new Error(
       `no full 5-minute session of ${symbol} is stored before ${date}`,
     );
   line("subject", `${symbol}, sessions before ${date}`);
+  const lastDate = pool.sessions.at(-1)?.date ?? date;
   const sealed = await seal(
-    // A day needs only the model that is shown; the parts are walk-forward's.
+    // A day and a record need only the model that is shown, and the month
+    // still running; the parts and the whole months are walk-forward's.
     predictWalk(
       pool,
-      command === "day" ? { symbol, arms: ["ALL"] } : { symbol },
+      command === "walk-forward"
+        ? { symbol }
+        : {
+            symbol,
+            arms: ["ALL"],
+            through: command === "day" ? date : lastDate,
+          },
     ),
   );
-  const report = gradeWalk(sealed, pool);
 
-  if (command === "walk-forward") {
+  if (command === "record") {
+    const days = recordDays(sealed, pool);
+    line(
+      "days",
+      `${String(days.length)} finished days predicted, ${days[0]?.manifest.date ?? "—"} .. ${days.at(-1)?.manifest.date ?? "—"}; the first three whole months are only learned from`,
+    );
+    if (dryRun) line("kept", "nothing (--dry-run)");
+    else {
+      const kept = await keepDays(db, days, Date.now());
+      line(
+        "kept",
+        `${String(kept.added.length)} new in strategy_experiments, ${String(kept.same.length)} there already`,
+      );
+      if (kept.different.length > 0)
+        line(
+          "differ",
+          `now come out differently, because their candles or the history before them changed, and stay as first kept (${String(kept.different.length)}): ${kept.different.slice(0, 5).join(", ")}${kept.different.length > 5 ? ", …" : ""}`,
+        );
+      const { totals } = await predictionReport(db, symbol);
+      say();
+      say(
+        "ahead      predicted  right  wrong  barely moved  not graded  right %  a coin does as well",
+      );
+      for (const t of totals) {
+        const { predicted, right, wrong, flat, notGraded } = t.tally;
+        say(
+          `${ahead(t.horizon).padEnd(10)} ${String(predicted).padStart(9)} ${String(right).padStart(6)} ${String(wrong).padStart(6)} ${String(flat).padStart(13)} ${String(notGraded).padStart(11)} ${(right + wrong === 0 ? "—" : pct(right / (right + wrong))).padStart(8)}  ${t.coin === null ? "—" : pct(t.coin)}`,
+        );
+      }
+      say();
+      for (const t of totals)
+        line(
+          ahead(t.horizon),
+          t.proven ? "PROVEN" : `UNPROVEN: ${t.why ?? ""}`,
+        );
+      if (json) console.log(JSON.stringify({ kept, totals }));
+    }
+  } else if (command === "walk-forward") {
+    const report = gradeWalk(sealed, pool);
     print(report);
     const file = fileFor("report", report.sealed, "json");
     await writeFile(file, JSON.stringify(report, null, 2));
@@ -246,7 +314,7 @@ try {
       dayStart + 86_400_000,
     );
     const { closed, forming } = closedBars(held, Date.now());
-    const day = predictDay({ date, pool, report, day: closed });
+    const day = predictDay({ date, pool, walk: sealed, day: closed });
     const file = fileFor("day", day.fingerprint, "json");
     await writeFile(file, JSON.stringify(day, null, 2));
     line("day", `${day.fingerprint} in ${file}, before any was graded`);
@@ -301,7 +369,8 @@ try {
     if (day.rows.length === 0) say("no closed candle to predict from yet");
     if (json) console.log(JSON.stringify({ day, happened }));
   }
-  line("kept", "in files only; nothing was written to a database");
+  if (command !== "record")
+    line("kept", "in files only; nothing was written to a database");
 } finally {
   await client.close();
 }

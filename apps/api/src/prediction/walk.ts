@@ -24,6 +24,7 @@ import {
   moveAfter,
   SIDEWAYS_ATR,
   tradedBars,
+  type GradedMove,
   type Horizon,
 } from "./outcome.js";
 import {
@@ -77,6 +78,8 @@ export interface SealedSeries {
   trainedOn: number;
   /** The training shares: what its predictions must beat. */
   base: Probabilities;
+  /** How far each outcome went in training, on average, in ATR × √horizon. */
+  meanMove: Probabilities;
   /** `[date, bar, P(UP), P(DOWN)]`; SIDEWAYS is the rest. */
   rows: [string, number, number, number][];
 }
@@ -111,6 +114,13 @@ export interface JudgedScore {
   direction: Verdict;
 }
 
+/** What the rule (D7) says of one horizon. */
+export interface Standing {
+  horizon: Horizon;
+  probabilities: Verdict;
+  direction: Verdict;
+}
+
 export interface WalkReport {
   manifest: SealedWalk["manifest"];
   /** Of the sealed predictions this grades. */
@@ -140,12 +150,19 @@ export const hashOfCandles = (pool: SessionPool): string => {
 /**
  * The months the walk predicts (D4): Phase 13's test months, each trained on
  * every whole month before it rather than on the last three alone.
+ *
+ * `through` is a day being predicted: its month comes last, whole or not, so
+ * a day is predicted by its month's models whenever it is asked about.
  */
-export function walkFolds(pool: SessionPool): WalkFold[] {
+export function walkFolds(pool: SessionPool, through?: string): WalkFold[] {
   const first = pool.sessions[0]?.date;
-  const last = pool.sessions.at(-1)?.date;
+  const last = through ?? pool.sessions.at(-1)?.date;
   if (first === undefined || last === undefined) return [];
-  const folds = planFolds(completeMonths(first, last));
+  const whole = completeMonths(first, last);
+  const month = last.slice(0, 7);
+  const folds = planFolds(
+    through === undefined ? whole : [...whole.filter((m) => m < month), month],
+  );
   const from = folds[0]?.train.fromDate;
   if (from === undefined) return [];
   return folds.map(({ train, test }) => ({
@@ -203,9 +220,14 @@ export const trainModel = (
  */
 export function predictWalk(
   pool: SessionPool,
-  options: { symbol: string; arms?: readonly Arm[] },
+  options: {
+    symbol: string;
+    arms?: readonly Arm[];
+    /** Also predicts the month of this day, though it is still running. */
+    through?: string;
+  },
 ): SealedWalk {
-  const folds = walkFolds(pool);
+  const folds = walkFolds(pool, options.through);
   if (folds.length === 0)
     throw new Error(
       `${String(pool.sessions.length)} full sessions hold no three whole months of training and a month to predict`,
@@ -239,6 +261,7 @@ export function predictWalk(
           fold: f + 1,
           trainedOn: model.rows,
           base: model.base,
+          meanMove: model.meanMove,
           rows,
         });
       }
@@ -273,12 +296,18 @@ export function predictWalk(
   };
 }
 
+/** What followed the candle `bar` of a session, and the ATR it was made with. */
+export type Outcomes = (
+  date: string,
+  bar: number,
+  horizon: Horizon,
+) => { atr: number; move: GradedMove | null } | null;
+
 /**
- * Pass two (D5): what happened, read for the first time, against sealed
- * predictions. Predictions altered since they were sealed are refused, and so
- * are candles other than those they were made from.
+ * Opens sealed predictions for grading. Predictions altered since they were
+ * sealed are refused, and so are candles other than those they were made from.
  */
-export function gradeWalk(walk: SealedWalk, pool: SessionPool): WalkReport {
+export function outcomesFor(walk: SealedWalk, pool: SessionPool): Outcomes {
   const { manifest, series } = walk;
   if (sha256(canonicalJson({ manifest, series })) !== walk.fingerprint)
     throw new Error(
@@ -293,8 +322,28 @@ export function gradeWalk(walk: SealedWalk, pool: SessionPool): WalkReport {
   const atrs = averageTrueRange(pool.sessions.flatMap((s) => s.bars));
   const at = new Map(pool.sessions.map((session, s) => [session.date, s]));
   const traded = pool.sessions.map((s) => tradedBars(s, pool.barsPerSession));
-  let ungraded = 0;
+  return (date, bar, horizon) => {
+    const s = at.get(date) ?? -1;
+    const session = pool.sessions[s];
+    const atr = atrs[s * pool.barsPerSession + bar];
+    return session === undefined || atr === undefined || atr === null
+      ? null
+      : {
+          atr,
+          move: moveAfter(session.bars, bar, horizon, atr, traded[s] ?? 0),
+        };
+  };
+}
 
+/** Each arm's predictions at each horizon beside what happened. */
+function grade(
+  series: readonly SealedSeries[],
+  outcomes: Outcomes,
+): {
+  groups: { arm: Arm; horizon: Horizon; rows: Graded[] }[];
+  ungraded: number;
+} {
+  let ungraded = 0;
   const graded = new Map<
     string,
     { arm: Arm; horizon: Horizon; rows: Graded[] }
@@ -304,13 +353,7 @@ export function gradeWalk(walk: SealedWalk, pool: SessionPool): WalkReport {
     const group = graded.get(key) ?? { arm, horizon, rows: [] };
     graded.set(key, group);
     for (const [date, bar, up, down] of rows) {
-      const s = at.get(date) ?? -1;
-      const session = pool.sessions[s];
-      const atr = atrs[s * pool.barsPerSession + bar];
-      const move =
-        session === undefined || atr === undefined || atr === null
-          ? null
-          : moveAfter(session.bars, bar, horizon, atr, traded[s] ?? 0);
+      const move = outcomes(date, bar, horizon)?.move ?? null;
       if (move === null) {
         if (arm === "ALL") ungraded += 1;
         continue;
@@ -325,25 +368,71 @@ export function gradeWalk(walk: SealedWalk, pool: SessionPool): WalkReport {
     }
   }
 
-  const family = (arms: readonly Arm[]): JudgedScore[] => {
-    const scores = [...graded.values()]
-      .filter((g) => arms.includes(g.arm))
-      .map((g) => ({ arm: g.arm, horizon: g.horizon, score: score(g.rows) }));
-    const verdicts = judge(
-      scores.flatMap((s) => [s.score.probabilities, s.score.direction]),
-    );
-    const none: Verdict = { pass: false, adjustedP: 1, failures: ["unjudged"] };
-    return scores.map((s, i) => ({
-      ...s,
-      probabilities: verdicts[2 * i] ?? none,
-      direction: verdicts[2 * i + 1] ?? none,
-    }));
-  };
+  return { groups: [...graded.values()], ungraded };
+}
+
+/** The rule (D7) over both questions of every group, as one family. */
+function judged(
+  groups: readonly { arm: Arm; horizon: Horizon; rows: Graded[] }[],
+): JudgedScore[] {
+  const scores = groups.map((g) => ({
+    arm: g.arm,
+    horizon: g.horizon,
+    score: score(g.rows),
+  }));
+  const verdicts = judge(
+    scores.flatMap((s) => [s.score.probabilities, s.score.direction]),
+  );
+  const none: Verdict = { pass: false, adjustedP: 1, failures: ["unjudged"] };
+  return scores.map((s, i) => ({
+    ...s,
+    probabilities: verdicts[2 * i] ?? none,
+    direction: verdicts[2 * i + 1] ?? none,
+  }));
+}
+
+/**
+ * Pass two (D5): what happened, read for the first time, against sealed
+ * predictions.
+ */
+export function gradeWalk(walk: SealedWalk, pool: SessionPool): WalkReport {
+  const { groups, ungraded } = grade(walk.series, outcomesFor(walk, pool));
+  const components: readonly Arm[] = COMPONENT_ARMS;
   return {
-    manifest,
+    manifest: walk.manifest,
     sealed: walk.fingerprint,
-    judged: family(["ALL"]),
-    components: family(COMPONENT_ARMS),
+    judged: judged(groups.filter((g) => g.arm === "ALL")),
+    components: judged(groups.filter((g) => components.includes(g.arm))),
     ungraded,
   };
+}
+
+/**
+ * What was known of the engine when a fold's month began (17.20 D2): the rule
+ * over the months before it alone. With none before it, nothing is proven.
+ */
+export function standingBefore(
+  walk: SealedWalk,
+  outcomes: Outcomes,
+  fold: number,
+): Standing[] {
+  const earlier = grade(
+    walk.series.filter((s) => s.arm === "ALL" && s.fold < fold),
+    outcomes,
+  ).groups;
+  const verdicts = judged(
+    HORIZONS.map(
+      (horizon) =>
+        earlier.find((g) => g.horizon === horizon) ?? {
+          arm: "ALL" as const,
+          horizon,
+          rows: [],
+        },
+    ),
+  );
+  return verdicts.map(({ horizon, probabilities, direction }) => ({
+    horizon,
+    probabilities,
+    direction,
+  }));
 }

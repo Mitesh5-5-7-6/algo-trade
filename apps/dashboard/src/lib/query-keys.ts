@@ -27,6 +27,10 @@ export const qk = {
   // The News page and the event banner (PLAN.md 20.12), polled each minute.
   events: ["research", "events"] as const,
   marketNews: ["research", "news"] as const,
+  // Finished days' predicted candles (PLAN.md 17.20): kept once, never changed.
+  predictions: (symbol: string) => ["research", "predictions", symbol] as const,
+  predictionDay: (symbol: string, date: string) =>
+    ["research", "predictions", symbol, date] as const,
   tradeCards: ["trade-cards"] as const,
   preMarket: ["pre-market"] as const,
   chart: (symbol: string) => ["chart", symbol] as const,

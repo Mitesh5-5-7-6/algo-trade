@@ -84,6 +84,23 @@ describe("StrategyExperimentsRepository (6.6, D7)", () => {
     ).toEqual(["cf_1", "cf_2"]);
   });
 
+  it("lists a kind by id without the field that is most of it (17.20)", async () => {
+    const repo = new StrategyExperimentsRepository(connection.db);
+    const day = (experimentId: string) =>
+      experiment({
+        experimentId,
+        kind: "CANDLE_PREDICTIONS",
+        result: { tally: 1, candles: [1, 2, 3] },
+      });
+    await repo.save(day("day_2"));
+    await repo.save(day("day_1"));
+    await repo.save(experiment());
+    expect(await repo.listWithout("CANDLE_PREDICTIONS", "candles")).toEqual([
+      { ...day("day_1"), result: { tally: 1 } },
+      { ...day("day_2"), result: { tally: 1 } },
+    ]);
+  });
+
   it("has NO TTL — experiments are research evidence", async () => {
     const indexes = await connection.db
       .collection(COLLECTIONS.strategyExperiments)
