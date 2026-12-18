@@ -8,6 +8,7 @@ import {
   CrosshairMode,
   createChart,
   createSeriesMarkers,
+  LineSeries,
   type AutoscaleInfo,
   type IChartApi,
   type IPrimitivePaneRenderer,
@@ -24,10 +25,15 @@ import { api, ApiError } from "@/lib/api-client";
 import { chartTime } from "@/lib/chart";
 import {
   candleWords,
+  chartSlots,
   coinWords,
   dayToShow,
   guessWords,
+  hangingArrows,
   horizonLabel,
+  LIVE,
+  liveRefresh,
+  liveWords,
   predictionColor,
   RESULT_MARK,
   rightWords,
@@ -43,6 +49,8 @@ import { qk } from "@/lib/query-keys";
 const GREEN = "#3ecf8e";
 const RED = "#f16f7b";
 const MUTED = "#9aa1c0";
+
+const HORIZONS: readonly PredictionHorizon[] = [1, 3, 5];
 
 const SYMBOLS = [
   { symbol: "NSE:NIFTY50-INDEX", title: "NIFTY 50" },
@@ -136,6 +144,13 @@ interface ChartState {
   chart: IChartApi;
   candles: ISeriesApi<"Candlestick">;
   markers: ISeriesMarkersPluginApi<Time>;
+  /**
+   * Unseen points in the empty slots, for the arrows there to hang on: the
+   * chart pins an arrow only to a point it holds, and with them the slots
+   * count as content, so fitting the content shows them.
+   */
+  carrier: ISeriesApi<"Line">;
+  hanging: ISeriesMarkersPluginApi<Time>;
   boxes: PredictedBoxes | null;
 }
 
@@ -188,10 +203,20 @@ function PredictionChart({
       priceLineVisible: false,
       lastValueVisible: false,
     });
+    const carrier = chart.addSeries(LineSeries, {
+      color: "rgba(0, 0, 0, 0)",
+      lineVisible: false,
+      pointMarkersVisible: false,
+      crosshairMarkerVisible: false,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
     state.current = {
       chart,
       candles,
       markers: createSeriesMarkers(candles, []),
+      carrier,
+      hanging: createSeriesMarkers(carrier, []),
       boxes: null,
     };
     return () => {
@@ -207,9 +232,19 @@ function PredictionChart({
     const predicted = shown?.candles ?? [];
     const proven = shown?.proven ?? false;
     const bars = day?.bars ?? [];
-    const indexOf = new Map(bars.map((b, i) => [b.ts, i]));
+    const barAt = new Map(bars.map((b) => [b.ts, b]));
+    // A prediction about a candle not closed yet stands in an empty slot.
+    const slots = chartSlots(bars, predicted);
+    const indexOf = new Map(slots.map((slot, i) => [slot.ts, i]));
 
-    s.candles.setData(bars.map((b) => ({ ...b, time: at(b.ts) })));
+    s.candles.setData(
+      slots.map((slot) => {
+        const bar = slot.bar ? barAt.get(slot.ts) : undefined;
+        return bar === undefined
+          ? { time: at(slot.ts) }
+          : { ...bar, time: at(slot.ts) };
+      }),
+    );
     if (s.boxes !== null) s.candles.detachPrimitive(s.boxes);
     s.boxes = new PredictedBoxes(
       predicted.flatMap((c) => {
@@ -228,13 +263,31 @@ function PredictionChart({
       }),
     );
     s.candles.attachPrimitive(s.boxes);
+    const arrow = (c: PredictedCandle) => ({
+      time: at(c.ts),
+      shape: c.side === "UP" ? ("arrowUp" as const) : ("arrowDown" as const),
+      color: predictionColor(proven, c.side),
+      text: RESULT_MARK[c.result],
+    });
+    const hanging = hangingArrows(bars, predicted);
+    const hangs = new Set(hanging.map((h) => h.candle));
     s.markers.setMarkers(
-      predicted.map((c): SeriesMarker<Time> => ({
-        time: at(c.ts),
-        position: c.side === "UP" ? "belowBar" : "aboveBar",
-        shape: c.side === "UP" ? "arrowUp" : "arrowDown",
-        color: predictionColor(proven, c.side),
-        text: RESULT_MARK[c.result],
+      predicted
+        .filter((c) => !hangs.has(c))
+        .map((c): SeriesMarker<Time> => ({
+          ...arrow(c),
+          position: c.side === "UP" ? "belowBar" : "aboveBar",
+        })),
+    );
+    const points = new Map(hanging.map((h) => [h.candle.ts, h.price]));
+    s.carrier.setData(
+      [...points].map(([ts, value]) => ({ time: at(ts), value })),
+    );
+    s.hanging.setMarkers(
+      hanging.map(({ candle: c, price }): SeriesMarker<Time> => ({
+        ...arrow(c),
+        position: c.side === "UP" ? "atPriceBottom" : "atPriceTop",
+        price,
       })),
     );
     s.chart.timeScale().fitContent();
@@ -256,15 +309,17 @@ function PredictionChart({
 }
 
 /**
- * What the candle-only engine predicted on finished days, and how often it
- * was right (PLAN.md 17.20). The research service keeps and counts it; this
- * only shows it. Nothing on the trading side reads it.
+ * What the candle-only engine predicts today as each candle closes (PLAN.md
+ * 17.22), and what it predicted on finished days and how often it was right
+ * (17.20). The research service fits, keeps and counts; this only shows it.
+ * Nothing on the trading side reads it.
  */
 export function PredictionPanel() {
   const [symbol, setSymbol] = useState<string>(SYMBOLS[0].symbol);
   const [horizon, setHorizon] = useState<PredictionHorizon>(1);
-  const [asked, setAsked] = useState<string | null>(null);
+  const [asked, setAsked] = useState<string>(LIVE);
   const [pointed, setPointed] = useState<PredictedCandle | null>(null);
+  const showingLive = asked === LIVE;
 
   const report = useQuery({
     queryKey: qk.predictions(symbol),
@@ -272,22 +327,41 @@ export function PredictionPanel() {
     retry: false,
     staleTime: 5 * 60_000,
   });
-  const date = dayToShow(report.data, asked);
-  const day = useQuery({
+  const live = useQuery({
+    queryKey: qk.predictionLive(symbol),
+    queryFn: () => api.predictionLive(symbol),
+    enabled: showingLive,
+    retry: false,
+    refetchInterval: (query) =>
+      liveRefresh(query.state.data, query.state.status === "error"),
+  });
+  const date = showingLive ? null : dayToShow(report.data, asked);
+  const kept = useQuery({
     queryKey: qk.predictionDay(symbol, date ?? ""),
     queryFn: () => api.predictionDay(symbol, date ?? ""),
     enabled: date !== null,
     retry: false,
     staleTime: 5 * 60_000,
   });
+  const day = showingLive
+    ? live.data?.status === "READY"
+      ? live.data.day
+      : undefined
+    : kept.data;
   const title = SYMBOLS.find((s) => s.symbol === symbol)?.title ?? symbol;
-  const shown = day.data?.horizons.find((h) => h.horizon === horizon);
+  const shown = day?.horizons.find((h) => h.horizon === horizon);
+  const waiting =
+    shown?.candles.filter((c) => c.result === "WAITING").length ?? 0;
+  const keptDays = report.data?.days ?? [];
+  const heading = showingLive
+    ? `today${live.data === undefined ? "" : `, ${live.data.status === "READY" ? live.data.day.date : live.data.date}`}`
+    : date;
 
   return (
     <section className="panel" style={{ marginBottom: 16 }}>
       <p className="panel-title">
         Predicted candles — {title}
-        {date !== null && <span className="hint"> · {date}</span>}
+        {heading !== null && <span className="hint"> · {heading}</span>}
       </p>
       <div className="chart-toggles">
         {SYMBOLS.map((s) => (
@@ -305,76 +379,75 @@ export function PredictionPanel() {
         ))}
       </div>
 
-      {report.isPending && <p className="hint">Reading the kept days…</p>}
-      {report.isError && (
+      <div className="chart-toggles">
+        <label className="filter-field">
+          <span>Day</span>
+          <select
+            value={showingLive ? LIVE : (date ?? LIVE)}
+            onChange={(event) => {
+              setAsked(event.target.value);
+            }}
+          >
+            <option value={LIVE}>Today, live</option>
+            {keptDays.map((d) => (
+              <option key={d.date} value={d.date}>
+                {d.date}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="filter-field">
+          <span>How far ahead</span>
+          <select
+            value={horizon}
+            onChange={(event) => {
+              setHorizon(Number(event.target.value) as PredictionHorizon);
+            }}
+          >
+            {HORIZONS.map((h) => (
+              <option key={h} value={h}>
+                {horizonLabel(h)}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      {showingLive && live.isPending && (
+        <p className="hint">Asking for today&apos;s predictions…</p>
+      )}
+      {showingLive && live.isError && (
         <p className="hint">
-          Research data unavailable: {message(report.error)}
+          Today&apos;s predictions are unavailable: {message(live.error)}
         </p>
       )}
-      {report.data !== undefined && date === null && (
-        <p className="hint">
-          No predictions are kept for {title} yet. They are made after the close
-          by <span className="mono">predict.mts record</span>.
-        </p>
+      {showingLive && live.data !== undefined && (
+        <p className="hint">{liveWords(live.data)}</p>
+      )}
+      {!showingLive && kept.isError && (
+        <p className="login-error">{message(kept.error)}</p>
       )}
 
-      {report.data !== undefined && date !== null && (
+      {shown !== undefined && (
         <>
-          <div className="chart-toggles">
-            <label className="filter-field">
-              <span>Day</span>
-              <select
-                value={date}
-                onChange={(event) => {
-                  setAsked(event.target.value);
-                }}
-              >
-                {report.data.days.map((d) => (
-                  <option key={d.date} value={d.date}>
-                    {d.date}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="filter-field">
-              <span>How far ahead</span>
-              <select
-                value={horizon}
-                onChange={(event) => {
-                  setHorizon(Number(event.target.value) as PredictionHorizon);
-                }}
-              >
-                {report.data.totals.map((t) => (
-                  <option key={t.horizon} value={t.horizon}>
-                    {horizonLabel(t.horizon)}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-          {day.isError && <p className="login-error">{message(day.error)}</p>}
-          {shown !== undefined && (
-            <>
-              <p>
-                <span
-                  className={`chip ${shown.proven ? "chip-live" : "chip-muted"}`}
-                >
-                  {shown.proven ? "Proven" : "Unproven"}
-                </span>{" "}
-                {tallyWords(shown.tally)}. Right{" "}
-                <span className="mono">{rightWords(shown.tally)}</span> of the
-                time; {guessWords(horizon, shown.tally)}.
-              </p>
-              {shown.why !== null && (
-                <p className="hint">Why unproven: {shown.why}.</p>
-              )}
-            </>
+          <p>
+            <span
+              className={`chip ${shown.proven ? "chip-live" : "chip-muted"}`}
+            >
+              {shown.proven ? "Proven" : "Unproven"}
+            </span>{" "}
+            {tallyWords(shown.tally, waiting)}. Right{" "}
+            <span className="mono">{rightWords(shown.tally)}</span> of the time;{" "}
+            {guessWords(horizon, shown.tally)}.
+          </p>
+          {shown.why !== null && (
+            <p className="hint">Why unproven: {shown.why}.</p>
           )}
-          <PredictionChart
-            day={day.data}
-            horizon={horizon}
-            onPoint={setPointed}
-          />
+        </>
+      )}
+      {day !== undefined && (
+        <>
+          <PredictionChart day={day} horizon={horizon} onPoint={setPointed} />
           <p className="prediction-pointed mono">
             {pointed === null
               ? "Point at a candle to read its prediction."
@@ -388,15 +461,29 @@ export function PredictionPanel() {
             . It runs from the close it was made at to where the index usually
             goes when it goes that way. Only the side is predicted, not a high,
             a low or a price. The arrow is the side: ✓ right, ✗ wrong, – barely
-            moved. Research only: no trade is placed, allowed or blocked on it.
+            moved, … the candle has not closed yet, and its box stands in the
+            empty space to the right. Research only: no trade is placed, allowed
+            or blocked on it.
           </p>
-          <PredictionCounts
-            report={report.data}
-            horizon={horizon}
-            date={date}
-            onDay={setAsked}
-          />
         </>
+      )}
+
+      {report.isError && (
+        <p className="hint">Kept days unavailable: {message(report.error)}</p>
+      )}
+      {report.data !== undefined && keptDays.length === 0 && (
+        <p className="hint">
+          No finished day is kept for {title} yet. Days are kept after the close
+          by <span className="mono">predict.mts record</span>.
+        </p>
+      )}
+      {report.data !== undefined && keptDays.length > 0 && (
+        <PredictionCounts
+          report={report.data}
+          horizon={horizon}
+          date={date ?? ""}
+          onDay={setAsked}
+        />
       )}
     </section>
   );

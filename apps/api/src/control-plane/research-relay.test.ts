@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import type { Candle } from "@neelkanth/core";
 import { createLogger } from "@neelkanth/logger";
 import { buildServer, type ApiServer } from "../server.js";
 import {
@@ -28,6 +29,7 @@ afterEach(async () => {
 function server(
   upstream: (seen: Seen) => Response | Promise<Response>,
   research: ResearchRelayDeps["research"] = RESEARCH,
+  extra: Pick<ResearchRelayDeps, "candles" | "now"> = {},
 ): { app: ApiServer; seen: Seen[] } {
   const seen: Seen[] = [];
   app = buildServer({
@@ -43,6 +45,7 @@ function server(
     readinessChecks: [],
   });
   registerResearchRelay(app, {
+    ...extra,
     research,
     timeoutMs: 1_000,
     fetch: (async (input: URL | string, init?: RequestInit) => {
@@ -291,5 +294,115 @@ describe("the relay to the research service (17.8)", () => {
         message: "the research service refused this deployment's credentials",
       },
     });
+  });
+});
+
+describe("today's predicted candles through the relay (17.22)", () => {
+  const NOW = Date.UTC(2026, 11, 18, 4, 30); // 10:00 IST
+  const DAY = Date.UTC(2026, 11, 17, 18, 30); // the IST day's start
+  const bar = (i: number, ingestedAt?: number): Candle => ({
+    symbol: "NSE:NIFTY50-INDEX",
+    interval: "5m",
+    ts: DAY + (555 + 5 * i) * 60_000,
+    open: 26_000 + i,
+    high: 26_010 + i,
+    low: 25_990 + i,
+    close: 26_005 + i,
+    volume: 0,
+    source: "LIVE_TICK",
+    ...(ingestedAt === undefined ? {} : { ingestedAt }),
+  });
+
+  it("sends this side's own candles of today, and nothing else of them", async () => {
+    const asked: Array<[string, number, number]> = [];
+    const { app, seen } = server(
+      () => json(200, { status: "PREPARING" }),
+      RESEARCH,
+      {
+        now: () => NOW,
+        candles: (symbol, from, to) => {
+          asked.push([symbol, from, to]);
+          return Promise.resolve([bar(0), bar(1, DAY + 700 * 60_000)]);
+        },
+      },
+    );
+    const response = await app.inject({
+      method: "GET",
+      url: "/research/predictions/live?symbol=NSE:NIFTY50-INDEX",
+      headers: { cookie: "session=operator-secret" },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ status: "PREPARING" });
+    expect(asked).toEqual([["NSE:NIFTY50-INDEX", DAY, DAY + 86_400_000]]);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.url).toBe("https://research.example.com/predictions/live");
+    expect(seen[0]?.method).toBe("POST");
+    expect(seen[0]?.headers.authorization).toBe(`Bearer ${RESEARCH.token}`);
+    expect(seen[0]?.headers.cookie).toBeUndefined();
+    expect(JSON.parse(seen[0]?.body ?? "")).toEqual({
+      symbol: "NSE:NIFTY50-INDEX",
+      bars: [
+        {
+          ts: bar(0).ts,
+          open: 26_000,
+          high: 26_010,
+          low: 25_990,
+          close: 26_005,
+        },
+        {
+          ts: bar(1).ts,
+          open: 26_001,
+          high: 26_011,
+          low: 25_991,
+          close: 26_006,
+          ingestedAt: DAY + 700 * 60_000,
+        },
+      ],
+    });
+  });
+
+  it("refuses a symbol that is not one, before reading anything", async () => {
+    let read = false;
+    const { app, seen } = server(() => json(200, {}), RESEARCH, {
+      candles: () => {
+        read = true;
+        return Promise.resolve([]);
+      },
+    });
+    const response = await app.inject({
+      method: "GET",
+      url: "/research/predictions/live?symbol=nifty%7D",
+    });
+    expect(response.statusCode).toBe(400);
+    expect(read).toBe(false);
+    expect(seen).toHaveLength(0);
+  });
+
+  it("says so when there is no research service or no candles to read", async () => {
+    let read = false;
+    const candles = () => {
+      read = true;
+      return Promise.resolve([]);
+    };
+    const none = server(() => json(200, {}), null, { candles });
+    const unconfigured = await none.app.inject({
+      method: "GET",
+      url: "/research/predictions/live?symbol=NSE:NIFTY50-INDEX",
+    });
+    expect(unconfigured.statusCode).toBe(503);
+    expect(read).toBe(false);
+    await none.app.close();
+
+    const blind = server(() => json(200, {}));
+    const unread = await blind.app.inject({
+      method: "GET",
+      url: "/research/predictions/live?symbol=NSE:NIFTY50-INDEX",
+    });
+    expect(unread.statusCode).toBe(503);
+    expect(unread.json()).toMatchObject({
+      error: { code: "RESEARCH_UNAVAILABLE" },
+    });
+    expect(blind.seen).toHaveLength(0);
   });
 });

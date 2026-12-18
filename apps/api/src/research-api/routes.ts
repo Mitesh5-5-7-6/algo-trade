@@ -29,6 +29,13 @@ import {
 import { buildCheckpointOdds } from "../odds/checkpoint-odds.js";
 import type { CheckpointOddsTable } from "@neelkanth/core";
 import { predictionDay, predictionReport } from "../prediction/record.js";
+import {
+  LivePredictionService,
+  LiveRefusal,
+  prepareInWorker,
+  type PrepareRequest,
+} from "../prediction/live-service.js";
+import type { LiveModels } from "../prediction/live.js";
 
 /** History the three-part target's odds are built from (PLAN.md 14.17). */
 const CHECKPOINT_DAYS = 180;
@@ -58,6 +65,11 @@ export interface ResearchRoutesDeps {
    * the News page; none when omitted.
    */
   failingFeeds?: (now: number) => FailingFeed[];
+  /**
+   * Fits a day's live models (PLAN.md 17.22 D3): in a worker thread when
+   * omitted, in the test's own thread when injected.
+   */
+  prepareLive?: (request: PrepareRequest) => Promise<LiveModels>;
 }
 
 /**
@@ -116,6 +128,31 @@ const PredictionsQuery = z.object({ symbol: z.string().min(1) }).strict();
 const PredictionDayQuery = PredictionsQuery.extend({
   date: z.string().regex(DATE_KEY, "an IST date, YYYY-MM-DD"),
 }).strict();
+
+/**
+ * `POST /predictions/live` (17.22): today's stored 5-minute candles, as the
+ * trading API holds them (D2). A session has 75; a few more are allowed for
+ * a bar stored twice, and no more.
+ */
+const LivePredictionsBody = z
+  .object({
+    symbol: z.string().min(1),
+    bars: z
+      .array(
+        z
+          .object({
+            ts: z.number().int().nonnegative(),
+            open: z.number().positive(),
+            high: z.number().positive(),
+            low: z.number().positive(),
+            close: z.number().positive(),
+            ingestedAt: z.number().int().nonnegative().optional(),
+          })
+          .strict(),
+      )
+      .max(90),
+  })
+  .strict();
 
 /** An IST date, or an instant in epoch ms. */
 const DateOrInstant = z.union([
@@ -362,6 +399,35 @@ export function registerResearchRoutes(
         date,
       });
     return day;
+  });
+
+  // Today as it runs (PLAN.md 17.22): the candles come with the request, from
+  // the trading API; the models are fitted once a day, off this thread.
+  const live = new LivePredictionService({
+    history: (symbol, date) => loadCandlesBefore(deps.db, [symbol], "5m", date),
+    now: deps.now,
+    calendar,
+    prepare: deps.prepareLive ?? ((request) => prepareInWorker(request)),
+  });
+  app.post("/predictions/live", async (request) => {
+    const { symbol, bars } = parse(LivePredictionsBody, request.body);
+    try {
+      return await live.today(
+        symbol,
+        bars.map((b) => ({
+          ...b,
+          symbol,
+          interval: "5m" as const,
+          volume: 0,
+          volumeAvailable: false,
+          source: "LIVE_TICK" as const,
+        })),
+      );
+    } catch (error) {
+      if (error instanceof LiveRefusal)
+        throw new ValidationError(error.message);
+      throw error;
+    }
   });
 
   app.post("/scan", async (request) => {

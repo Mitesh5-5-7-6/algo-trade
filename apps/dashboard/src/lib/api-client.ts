@@ -2,6 +2,7 @@ import type {
   AppliedLesson,
   ChartAnalysis,
   Lesson,
+  LivePredictions,
   MarketEvent,
   MarketNewsView,
   Order,
@@ -370,5 +371,10 @@ export const api = {
   predictionDay: (symbol: string, date: string) =>
     apiFetch<PredictionDay>(
       `/research/predictions/day?symbol=${encodeURIComponent(symbol)}&date=${encodeURIComponent(date)}`,
+    ),
+  /** Today as it runs, predicted at each closed candle (PLAN.md 17.22). */
+  predictionLive: (symbol: string) =>
+    apiFetch<LivePredictions>(
+      `/research/predictions/live?symbol=${encodeURIComponent(symbol)}`,
     ),
 };

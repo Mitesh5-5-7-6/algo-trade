@@ -1,5 +1,6 @@
 import {
   rightShare,
+  type LivePredictions,
   type PredictedCandle,
   type PredictionDay,
   type PredictionHorizon,
@@ -11,6 +12,7 @@ import {
 import { formatPct, formatTimeIST } from "./format";
 
 export type {
+  LivePredictions,
   PredictedCandle,
   PredictionDay,
   PredictionHorizon,
@@ -44,6 +46,7 @@ export const RESULT_MARK: Record<PredictionResult, string> = {
   WRONG: "✗",
   FLAT: "–",
   NOT_GRADED: "",
+  WAITING: "…",
 };
 
 const RESULT_WORDS: Record<PredictionResult, string> = {
@@ -51,6 +54,7 @@ const RESULT_WORDS: Record<PredictionResult, string> = {
   WRONG: "wrong",
   FLAT: "barely moved, so neither right nor wrong",
   NOT_GRADED: "not graded: the day's last candles did not trade",
+  WAITING: "waiting: that candle has not closed yet",
 };
 
 const signed = (points: number): string =>
@@ -69,15 +73,19 @@ export function candleWords(candle: PredictedCandle): string {
   return `${formatTimeIST(candle.ts, false)} candle. Predicted ${candle.side} at ${made}, from ${candle.from.toFixed(2)} (${chance}).${went} ${RESULT_WORDS[candle.result]}.`;
 }
 
-/** "35 right, 24 wrong, 14 barely moved": every prediction counted once. */
-export function tallyWords(tally: PredictionTally): string {
+/**
+ * "35 right, 24 wrong, 14 barely moved": every prediction counted once. A day
+ * still running also has predictions about candles to come, counted apart.
+ */
+export function tallyWords(tally: PredictionTally, waiting = 0): string {
   const parts = [
     `${String(tally.right)} right`,
     `${String(tally.wrong)} wrong`,
     `${String(tally.flat)} barely moved`,
   ];
   if (tally.notGraded > 0) parts.push(`${String(tally.notGraded)} not graded`);
-  return `${String(tally.predicted)} candles predicted: ${parts.join(", ")}`;
+  const done = `${String(tally.predicted)} candles predicted: ${parts.join(", ")}`;
+  return waiting > 0 ? `${done}; ${String(waiting)} still waiting` : done;
 }
 
 export function rightWords(tally: PredictionTally): string {
@@ -117,3 +125,63 @@ export const dayToShow = (
   report?.days.find((d) => d.date === asked)?.date ??
   report?.days[0]?.date ??
   null;
+
+/** The day picker's value for today as it runs (PLAN.md 17.22). */
+export const LIVE = "live";
+
+/** Where today stands, in a line. */
+export function liveWords(live: LivePredictions): string {
+  if (live.status === "PREPARING")
+    return `Fitting today's models on the stored sessions since ${formatTimeIST(live.since, false)}: about a minute.`;
+  return live.asOf === null
+    ? "No candle has closed yet today."
+    : `Today as of the ${formatTimeIST(live.asOf, false)} close. Models learned to ${live.day.learnedTo}.`;
+}
+
+/**
+ * How often today is asked again: soon while the models are fitted, at a
+ * candle's pace once they are, and rarely when it was refused.
+ */
+export const liveRefresh = (
+  live: LivePredictions | undefined,
+  failed: boolean,
+): number =>
+  failed ? 120_000 : live?.status === "PREPARING" ? 10_000 : 30_000;
+
+/**
+ * The chart's slots: each candle, then an empty one for each later candle a
+ * prediction is about, so a prediction about one not closed has a place.
+ */
+export function chartSlots(
+  bars: readonly { ts: number }[],
+  candles: readonly { ts: number }[],
+): Array<{ ts: number; bar: boolean }> {
+  const last = bars.at(-1)?.ts ?? -Infinity;
+  const ahead = [...new Set(candles.map((c) => c.ts))]
+    .filter((ts) => ts > last)
+    .sort((a, b) => a - b);
+  return [
+    ...bars.map((b) => ({ ts: b.ts, bar: true })),
+    ...ahead.map((ts) => ({ ts, bar: false })),
+  ];
+}
+
+/**
+ * The predictions about a candle not closed yet, in time order, each with the
+ * price its arrow hangs at. The chart pins an arrow to a real candle, so one
+ * in an empty slot hangs on its box instead: under it when the side is up,
+ * over it when down, as the other arrows stand under or over their candle.
+ */
+export function hangingArrows(
+  bars: readonly { ts: number }[],
+  candles: readonly PredictedCandle[],
+): Array<{ candle: PredictedCandle; price: number }> {
+  const closed = new Set(bars.map((b) => b.ts));
+  return candles
+    .filter((c) => !closed.has(c.ts))
+    .sort((a, b) => a.ts - b.ts)
+    .map((c) => ({
+      candle: c,
+      price: c.side === "UP" ? Math.min(c.from, c.to) : Math.max(c.from, c.to),
+    }));
+}

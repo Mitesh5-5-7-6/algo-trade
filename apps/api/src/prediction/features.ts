@@ -126,10 +126,17 @@ function readings<S>(
  * over all the bars, and the patterns are read from the session before and
  * the day so far, as the confluence reads them (17.17). The first session has
  * no session before it, so no rows.
+ *
+ * `rowsFrom` skips the rows of the sessions before it, which come back empty:
+ * the indicators still fold over every bar, so the rows that are made are the
+ * ones the whole run makes. Reading the patterns is most of the time a year
+ * takes; a live day needs only its own (17.22 D3).
  */
 export function sessionFeatures(
   sessions: readonly PoolSession[],
+  options: { rowsFrom?: number } = {},
 ): SessionFeatures[] {
+  const rowsFrom = options.rowsFrom ?? 0;
   const flat = sessions.flatMap((s) => s.bars);
   const atrs = averageTrueRange(flat);
   const rsi14 = readings(rsi(14), flat);
@@ -143,6 +150,7 @@ export function sessionFeatures(
   return sessions.map((session, s) => {
     const first = offset;
     offset += session.bars.length;
+    if (s < rowsFrom) return { date: session.date, rows: [] };
     const before = sessions[s - 1];
     if (before === undefined)
       return { date: session.date, rows: session.bars.map(() => null) };

@@ -225,6 +225,8 @@ export function predictWalk(
     arms?: readonly Arm[];
     /** Also predicts the month of this day, though it is still running. */
     through?: string;
+    /** `sessionFeatures(pool.sessions)`, when the caller has it already. */
+    features?: readonly SessionFeatures[];
   },
 ): SealedWalk {
   const folds = walkFolds(pool, options.through);
@@ -232,7 +234,7 @@ export function predictWalk(
     throw new Error(
       `${String(pool.sessions.length)} full sessions hold no three whole months of training and a month to predict`,
     );
-  const features = sessionFeatures(pool.sessions);
+  const features = options.features ?? sessionFeatures(pool.sessions);
   const series: SealedSeries[] = [];
   for (const arm of options.arms ?? (["ALL", ...COMPONENT_ARMS] as const))
     for (const horizon of HORIZONS)

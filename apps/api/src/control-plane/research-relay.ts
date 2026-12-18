@@ -1,3 +1,4 @@
+import { istDateKey, istDayStart, type Candle } from "@neelkanth/core";
 import type { ApiServer } from "../server.js";
 
 /** Where the research service answers, and the secret it is shown. */
@@ -13,6 +14,13 @@ export interface ResearchRelayDeps {
   fetch?: typeof fetch;
   /** How long a relayed request may take. A year's history is seconds. */
   timeoutMs?: number;
+  /**
+   * This deployment's own stored 5-minute candles of a symbol, from `from`
+   * to before `to`: what live predictions are made from (PLAN.md 17.22 D2).
+   * Without it, that route says so.
+   */
+  candles?: (symbol: string, from: number, to: number) => Promise<Candle[]>;
+  now?: () => number;
 }
 
 const UNAVAILABLE = (message: string) => ({
@@ -161,6 +169,49 @@ export function registerResearchRelay(
       );
       return reply.status(status).send(payload);
     });
+
+  // Today's predicted candles as the day runs (PLAN.md 17.22): this side
+  // reads today's candles from its own database and sends them, so the
+  // research service never reads a trading database (ADR §10.3). Nothing
+  // comes back into trading but the answer, passed to the page.
+  app.get("/research/predictions/live", async (request, reply) => {
+    const symbol = (request.query as { symbol?: unknown }).symbol;
+    if (typeof symbol !== "string" || !/^[A-Z]+:[A-Z0-9_-]+$/.test(symbol))
+      return reply.status(400).send({
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "symbol is an exchange symbol, as NSE:NIFTY50-INDEX",
+        },
+      });
+    if (deps.research === null)
+      return reply
+        .status(503)
+        .send(
+          UNAVAILABLE(
+            "the research service is not configured for this deployment",
+          ),
+        );
+    if (deps.candles === undefined)
+      return reply
+        .status(503)
+        .send(
+          UNAVAILABLE("today's candles are not readable in this deployment"),
+        );
+    const from = istDayStart(istDateKey((deps.now ?? Date.now)()));
+    const bars = await deps.candles(symbol, from, from + 86_400_000);
+    const { status, payload } = await relay("POST", "/predictions/live", {
+      symbol,
+      bars: bars.map(({ ts, open, high, low, close, ingestedAt }) => ({
+        ts,
+        open,
+        high,
+        low,
+        close,
+        ...(ingestedAt === undefined ? {} : { ingestedAt }),
+      })),
+    });
+    return reply.status(status).send(payload);
+  });
 
   app.get("/research/news", async (request, reply) => {
     const { status, payload } = await relay(
