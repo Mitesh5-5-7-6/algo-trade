@@ -10,8 +10,11 @@ export type PredictionHorizon = 1 | 3 | 5;
 /**
  * RIGHT and WRONG: the index left the band, on the predicted side or the
  * other. FLAT: it barely moved. NOT_GRADED: the session ended frozen there.
+ * WAITING: the candle it is about has not closed yet (17.22); only a day
+ * still running has one.
  */
-export type PredictionResult = "RIGHT" | "WRONG" | "FLAT" | "NOT_GRADED";
+export type PredictionResult =
+  "RIGHT" | "WRONG" | "FLAT" | "NOT_GRADED" | "WAITING";
 
 export interface PredictedCandle {
   /** The candle at whose close it was made, by the time it opened. */
@@ -65,6 +68,26 @@ export interface PredictionDay {
   }>;
   horizons: Array<PredictionStanding & { candles: PredictedCandle[] }>;
 }
+
+/**
+ * Today as it runs (PLAN.md 17.22): its models are fitted once a day, apart,
+ * and until then it is PREPARING. A READY day counts only what can be graded:
+ * a WAITING prediction is in its candles and in none of its tallies.
+ */
+export type LivePredictions =
+  | {
+      status: "PREPARING";
+      symbol: string;
+      date: string;
+      /** When the day's models began to be fitted. */
+      since: number;
+    }
+  | {
+      status: "READY";
+      /** When the last candle read closed; null before the first has. */
+      asOf: number | null;
+      day: PredictionDay;
+    };
 
 export interface PredictionTotal extends PredictionStanding {
   /**

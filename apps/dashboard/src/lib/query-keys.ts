@@ -31,6 +31,8 @@ export const qk = {
   predictions: (symbol: string) => ["research", "predictions", symbol] as const,
   predictionDay: (symbol: string, date: string) =>
     ["research", "predictions", symbol, date] as const,
+  predictionLive: (symbol: string) =>
+    ["research", "predictions", symbol, "live"] as const,
   tradeCards: ["trade-cards"] as const,
   preMarket: ["pre-market"] as const,
   chart: (symbol: string) => ["chart", symbol] as const,

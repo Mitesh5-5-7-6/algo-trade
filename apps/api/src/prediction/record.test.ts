@@ -120,7 +120,13 @@ describe("a finished day's record (17.20)", () => {
     const bars = pool.sessions[s]?.bars ?? [];
     const { candles: kept, standings } = dayOf("2026-07-08").result;
     for (const [h, horizon] of [1, 3, 5].entries()) {
-      const count = { RIGHT: 0, WRONG: 0, FLAT: 0, NOT_GRADED: 0 };
+      const count = {
+        RIGHT: 0,
+        WRONG: 0,
+        FLAT: 0,
+        NOT_GRADED: 0,
+        WAITING: 0,
+      };
       for (const [bar, c] of (kept[h] ?? []).entries()) {
         const made = bars[bar];
         const about = bars[bar + horizon];
@@ -145,6 +151,8 @@ describe("a finished day's record (17.20)", () => {
         );
         count[c.result] += 1;
       }
+      // A finished day waits on nothing (17.22).
+      expect(count.WAITING).toBe(0);
       expect(standings[h]?.tally).toEqual({
         predicted: kept[h]?.length,
         right: count.RIGHT,

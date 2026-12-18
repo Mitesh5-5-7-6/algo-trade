@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createLogger } from "@neelkanth/logger";
+import { istDayStart, type LivePredictions } from "@neelkanth/core";
 import {
   COLLECTIONS,
   DEFAULT_GLOBAL_SETTINGS,
@@ -28,6 +29,8 @@ import {
   RECORD_VERSION,
   type RecordedDay,
 } from "../prediction/record.js";
+import { prepareHere } from "../prediction/live-service.js";
+import { marketCandles } from "../prediction/test-support.js";
 import { registerResearchRoutes } from "./routes.js";
 
 /**
@@ -730,4 +733,123 @@ describe("the research service's predicted candles (17.20)", () => {
     ])
       expect((await ask(url)).statusCode, url).toBe(400);
   });
+});
+
+describe("the research service's live predicted candles (17.22)", () => {
+  const DATE = "2026-05-08";
+  const LIVE_SYMBOL = "NSE:NIFTYBANK-INDEX";
+  const bars = marketCandles({
+    seed: 4,
+    fromDate: "2026-01-01",
+    toDate: DATE,
+    momentum: 0.25,
+  }).map((b) => ({ ...b, symbol: LIVE_SYMBOL }));
+  const start = istDayStart(DATE);
+  const today = bars
+    .filter((b) => b.ts >= start)
+    .map(({ ts, open, high, low, close }) => ({ ts, open, high, low, close }));
+  // 09:15 and ten candles, plus a minute: ten closed, the eleventh forming.
+  const NOW = start + (555 + 50 + 1) * 60_000;
+  let live: ApiServer;
+  const send = (payload: unknown, headers: Record<string, string> = AUTH) =>
+    live.inject({
+      method: "POST",
+      url: "/predictions/live",
+      headers,
+      payload: payload as object,
+    });
+
+  beforeAll(async () => {
+    if (probe?.reachable !== true) return;
+    await seedCandles(
+      connection.db,
+      bars.filter((b) => b.ts < start),
+    );
+    live = buildServer({
+      logger: createLogger({
+        level: "fatal",
+        name: "test",
+        destination: {
+          write() {
+            return true;
+          },
+        },
+      }),
+      readinessChecks: [],
+    });
+    registerResearchRoutes(live, {
+      db: connection.db,
+      token: TOKEN,
+      now: () => NOW,
+      calendar: {
+        source: "test",
+        holidays: new Set(),
+        specialSessions: new Set(),
+      },
+      // In this thread: the built service's worker is checked on its own.
+      prepareLive: prepareHere,
+    });
+    await live.ready();
+  }, 120_000);
+  afterAll(async () => {
+    if (probe?.reachable === true) await live.close();
+  });
+
+  it("answers no one without the shared secret", async () => {
+    const response = await send(
+      { symbol: LIVE_SYMBOL, bars: today.slice(0, 11) },
+      {},
+    );
+    expect(response.statusCode).toBe(401);
+  });
+
+  it("refuses a request it cannot read, before reading anything", async () => {
+    for (const payload of [
+      { bars: [] },
+      { symbol: LIVE_SYMBOL },
+      { symbol: LIVE_SYMBOL, bars: [], date: DATE },
+      { symbol: LIVE_SYMBOL, bars: [{ ...today[0], close: -1 }] },
+      { symbol: LIVE_SYMBOL, bars: [{ ...today[0], volume: 5 }] },
+      { symbol: LIVE_SYMBOL, bars: Array.from({ length: 91 }, () => today[0]) },
+    ])
+      expect((await send(payload)).statusCode, JSON.stringify(payload)).toBe(
+        400,
+      );
+  });
+
+  it("says why it cannot predict a symbol it holds no sessions of", async () => {
+    const response = await send({ symbol: "NSE:FINNIFTY-INDEX", bars: [] });
+    expect(response.statusCode).toBe(400);
+    expect(response.json<{ error: { message: string } }>().error.message).toBe(
+      `no full 5-minute session of NSE:FINNIFTY-INDEX is stored before ${DATE}`,
+    );
+  });
+
+  it("predicts today's closed candles from the ones sent, and keeps nothing", async () => {
+    const before = await snapshot();
+    let answer = await send({ symbol: LIVE_SYMBOL, bars: today.slice(0, 11) });
+    for (
+      let i = 0;
+      i < 20 && answer.json<{ status: string }>().status !== "READY";
+      i += 1
+    ) {
+      await new Promise((done) => setTimeout(done, 250));
+      answer = await send({ symbol: LIVE_SYMBOL, bars: today.slice(0, 11) });
+    }
+    expect(answer.statusCode).toBe(200);
+    const body = answer.json<LivePredictions>();
+    if (body.status !== "READY") throw new Error("never ready");
+    expect(body.asOf).toBe(start + (555 + 50) * 60_000);
+    expect(body.day.symbol).toBe(LIVE_SYMBOL);
+    expect(body.day.bars).toEqual(today.slice(0, 10));
+    expect(body.day.horizons.map((h) => h.horizon)).toEqual([1, 3, 5]);
+    for (const h of body.day.horizons) {
+      expect(h.candles.filter((c) => c.result === "WAITING")).toHaveLength(
+        h.horizon,
+      );
+      if (!h.proven) for (const c of h.candles) expect(c.chance).toBeNull();
+    }
+    expect(await kept()).toEqual([]);
+    expect(await snapshot()).toEqual(before);
+  }, 240_000);
 });

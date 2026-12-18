@@ -11,6 +11,7 @@ import {
   type RedisConnections,
 } from "@neelkanth/redis";
 import {
+  CandlesRepository,
   connectMongo,
   ensureIndexes,
   SettingsRepository,
@@ -715,6 +716,10 @@ export async function bootstrap(
       config.RESEARCH_API_TOKEN !== undefined
         ? { url: config.RESEARCH_API_URL, token: config.RESEARCH_API_TOKEN }
         : null,
+    // Today's candles for live predictions (PLAN.md 17.22): read here, from
+    // this deployment's own store, and sent; nothing else crosses.
+    candles: (symbol, from, to) =>
+      new CandlesRepository(mongo.db).findRange(symbol, "5m", from, to),
   });
 
   // The Lessons page (PLAN.md 14.28): judged lessons from the research
