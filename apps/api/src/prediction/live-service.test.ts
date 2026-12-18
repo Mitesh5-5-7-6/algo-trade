@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { istDayStart, type Candle } from "@neelkanth/core";
 import { buildPool } from "../odds/pool.js";
+import { previousTradingDay } from "../scanner/scan.js";
 import { prepareLive, type LiveModels } from "./live.js";
 import {
   LivePredictionService,
@@ -67,10 +68,16 @@ function harness(
           failed.push(reject);
         })),
   );
+  const calendar = {
+    ...NO_HOLIDAYS,
+    holidays: over.holidays ?? new Set<string>(),
+  };
   const service = new LivePredictionService({
     history: loads,
     now: () => now,
-    calendar: { ...NO_HOLIDAYS, holidays: over.holidays ?? new Set() },
+    calendar,
+    dayBefore: (date) =>
+      previousTradingDay(date, calendar.holidays, calendar.specialSessions),
     prepare,
   });
   return {

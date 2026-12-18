@@ -7,7 +7,6 @@ import {
 } from "@neelkanth/core";
 import { closedBars } from "../odds/blind-walk.js";
 import { buildPool, type SessionPool } from "../odds/pool.js";
-import { previousTradingDay } from "../scanner/scan.js";
 import { predictLive, prepareLive, type LiveModels } from "./live.js";
 
 /** What a day's models are fitted from: the stored sessions before `date`. */
@@ -37,6 +36,11 @@ export interface LiveServiceDeps {
     holidays: ReadonlySet<string>;
     specialSessions: ReadonlySet<string>;
   };
+  /**
+   * The trading day before an IST date. Passed in by the research service,
+   * the one place outside the scanner allowed to reach it (18.6 D2).
+   */
+  dayBefore: (date: string) => string;
   /** Fits a day's models off this thread: `prepareInWorker` in the service. */
   prepare: (request: PrepareRequest) => Promise<LiveModels>;
 }
@@ -167,8 +171,7 @@ export class LivePredictionService {
 
     const pool = buildPool(candles, { planDate: date });
     const last = pool.sessions.at(-1)?.date;
-    const { holidays, specialSessions } = this.deps.calendar;
-    const yesterday = previousTradingDay(date, holidays, specialSessions);
+    const yesterday = this.deps.dayBefore(date);
     if (last === undefined)
       throw new LiveRefusal(
         `no full 5-minute session of ${symbol} is stored before ${date}`,

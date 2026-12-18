@@ -44,6 +44,7 @@ import {
   loadTradingCalendar,
   type TradingCalendar,
 } from "../scanner/calendar.js";
+import { previousTradingDay } from "../scanner/scan.js";
 import { fetchSymbolFiles, scanFromStore } from "../scanner/store.js";
 import type { ApiServer } from "../server.js";
 
@@ -407,6 +408,8 @@ export function registerResearchRoutes(
     history: (symbol, date) => loadCandlesBefore(deps.db, [symbol], "5m", date),
     now: deps.now,
     calendar,
+    dayBefore: (date) =>
+      previousTradingDay(date, calendar.holidays, calendar.specialSessions),
     prepare: deps.prepareLive ?? ((request) => prepareInWorker(request)),
   });
   app.post("/predictions/live", async (request) => {
