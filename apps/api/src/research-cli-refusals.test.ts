@@ -392,3 +392,34 @@ describe("predict.mts refuses a database it must not touch (17.19)", () => {
     }
   }, 30_000);
 });
+
+describe("zone-lab.mts refuses a database it must not touch (17.21)", () => {
+  it("refuses one named by --db, and the one MONGO_URI names without it", () => {
+    for (const [args, uri] of [
+      [["--db=neelkanth_paper"], NOWHERE("neelkanth_research")],
+      [[], NOWHERE("neelkanth_paper")],
+    ] as const) {
+      const r = run("zone-lab.mts", [...args], uri);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toMatch(REFUSED("neelkanth_paper"));
+    }
+  }, 30_000);
+
+  it("refuses a date that is not one, before connecting", () => {
+    const r = run(
+      "zone-lab.mts",
+      ["--before=2026-02-30"],
+      NOWHERE("neelkanth_research"),
+    );
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/got "2026-02-30"/);
+  }, 30_000);
+
+  it("lets the research and scratch databases through", () => {
+    for (const db of ["neelkanth_research", "neelkanth_it_zones"]) {
+      const r = run("zone-lab.mts", [`--db=${db}`], NOWHERE("neelkanth"));
+      expect(r.status).not.toBe(0);
+      expect(r.stderr).not.toMatch(/refusing/);
+    }
+  }, 30_000);
+});
